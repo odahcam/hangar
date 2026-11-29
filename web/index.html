@@ -332,7 +332,16 @@ function loadHerdr() {
 let openers = null;
 function loadOpeners() {
   const from = machine;
-  return api("GET", "/api/openers").then((o) => { if (from === machine) { openers = o; render(); } }, () => {});
+  return api("GET", "/api/openers").then((o) => { if (from === machine) { openers = checkedOpeners(o); render(); } }, () => {});
+}
+// Another machine's answer can say anything: an icon is a data: image or none, and an opener whose shell or app
+// isn't named is left out.
+function checkedOpeners(o) {
+  const named = (m) => Object.fromEntries(Object.entries(m && typeof m === "object" ? m : {}).map(([k, v]) =>
+    [k, { name: String(v?.name ?? k), icon: typeof v?.icon === "string" && v.icon.startsWith("data:image/") ? v.icon : "" }]));
+  const shells = named(o?.shells), apps = named(o?.apps);
+  const list = (Array.isArray(o?.openers) ? o.openers : []).filter((x) => shells[x?.shell] && apps[x?.app] && typeof x.id === "string");
+  return { ...o, shells, apps, openers: list };
 }
 const menuOpen = () => !!document.querySelector(".menu");
 const openerOf = (id) => openers?.openers.find((o) => o.id === id);
