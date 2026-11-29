@@ -37,7 +37,9 @@ impl Hangar {
             Ok(()) => {
                 let mut r = self.handle(method, path, body);
                 // A paired device sees whether herdr is there and what it lost, not this machine's paths.
-                if path == "/api/herdr" && r.status < 400 {
+                // Told by the same action as ALLOWED and the router (the first segment): /api/herdr/x answers the same.
+                let action = path.strip_prefix("/api/").map(|p| p.split('/').next().unwrap_or(""));
+                if method == "GET" && action == Some("herdr") && r.status < 400 {
                     r.body = json!({ "enabled": r.body["enabled"], "available": r.body["available"], "restorable": r.body["restorable"] });
                 }
                 r
