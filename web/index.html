@@ -314,21 +314,34 @@ function showView(v) {
 // through the relay. Only what that machine lets a paired device do goes there (see core/src/remote.rs); everything
 // else, settings included, stays on this machine.
 let cloud = null, remote = null, machine = "", machineNames = {};
-// herdr terminals that lost their Claude session to a restart (GET /api/herdr), this machine's only. Asked for apart
-// from the list: it asks hc about every terminal, and the list doesn't wait for that.
+// herdr terminals that lost their Claude session to a restart (GET /api/herdr), of the machine shown: another
+// machine's Hangar restores its own (docs/decisions.md). Asked for apart from the list: it asks hc about every
+// terminal, and the list doesn't wait for that. An answer for a machine no longer shown is dropped.
 let herdr = null;
 function loadHerdr() {
+  const from = machine;
   return api("GET", "/api/herdr").then((h) => {
+    if (from !== machine) return;
     herdr = h;
     renderRestore();
     if (view === "settings" && !document.activeElement?.matches("#herdrPath")) render();
   }, () => {});
 }
 // Where Resume opens a session (GET /api/openers): shell × terminal app pairs, their names and icons, the default.
-// This machine's only, asked for after the list (reading icons takes the system a moment the first time).
+// The machine shown's, asked for after the list (reading icons takes the system a moment the first time).
 let openers = null;
 function loadOpeners() {
-  return api("GET", "/api/openers").then((o) => { openers = o; render(); }, () => {});
+  const from = machine;
+  return api("GET", "/api/openers").then((o) => { if (from === machine) { openers = checkedOpeners(o); render(); } }, () => {});
+}
+// Another machine's answer can say anything: an icon is a data: image or none, and an opener whose shell or app
+// isn't named is left out.
+function checkedOpeners(o) {
+  const named = (m) => Object.fromEntries(Object.entries(m && typeof m === "object" ? m : {}).map(([k, v]) =>
+    [k, { name: String(v?.name ?? k), icon: typeof v?.icon === "string" && v.icon.startsWith("data:image/") ? v.icon : "" }]));
+  const shells = named(o?.shells), apps = named(o?.apps);
+  const list = (Array.isArray(o?.openers) ? o.openers : []).filter((x) => shells[x?.shell] && apps[x?.app] && typeof x.id === "string");
+  return { ...o, shells, apps, openers: list };
 }
 const menuOpen = () => !!document.querySelector(".menu");
 const openerOf = (id) => openers?.openers.find((o) => o.id === id);
@@ -375,7 +388,7 @@ function closeMenus(rerender = true) {
 }
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu, .more, .picker")) closeMenus(); });
 function renderRestore() {
-  const b = $("#restoreHerdr"), lost = machine ? 0 : herdr?.restorable?.length || 0;
+  const b = $("#restoreHerdr"), lost = herdr?.restorable?.length || 0;
   b.hidden = !lost || view === "insights" || view === "settings";
   if (lost && !b.disabled) b.textContent = t("restoreHerdr", { n: lost });
 }
@@ -388,7 +401,7 @@ let loadError = null;
 try { machine = localStorage.getItem("machine") || ""; } catch {}
 // The other machines' names are remembered, so a list that comes (or fails) before they answer still names its machine.
 try { machineNames = JSON.parse(localStorage.getItem("machineNames")) || {}; } catch {}
-const REMOTE_OK = /^(GET \/api\/(sessions|accounts|machine)$|PATCH \/api\/session\/|POST \/api\/(order$|resume\/|close\/|dismiss-suggestion\/))/;
+const REMOTE_OK = /^(GET \/api\/(sessions|accounts|machine|openers|herdr)$|PATCH \/api\/session\/|POST \/api\/(order$|restore-herdr$|resume\/|close\/|dismiss-suggestion\/))/;
 // With another machine shown, anything outside that list is refused here rather than run on this machine: the
 // screen shows the other machine, and the same ~/.claude path exists on both.
 async function api(method, path, body) {
@@ -650,17 +663,16 @@ function resumeBtn(s) {
   const b = resumeBtnOf(s);
   return b.classList.contains("splitbtn") ? b : settlingBtn(b, s, true);
 }
+// Another machine's session opens there, through its Hangar, with its openers (docs/decisions.md).
 function resumeBtnOf(s) {
-  if (machine) {
-    const name = machineName(machine);
-    return btn(t(s.live ? "goToTabOn" : "resumeOn", { name }), "primary",
-      () => settle(s, t("openingOn", { name }), () => api("POST", `/api/resume/${s.id}`), true, t("openedOn", { name })));
-  }
-  const resume = (opener) => settle(s, t("opening"), () => api("POST", `/api/resume/${s.id}`, opener ? { opener } : undefined), true);
+  const name = machine && machineName(machine);
+  const resume = (opener) => settle(s, name ? t("openingOn", { name }) : t("opening"),
+    () => api("POST", `/api/resume/${s.id}`, opener ? { opener } : undefined), true, name ? t("openedOn", { name }) : undefined);
+  const label = name ? t(s.live ? "goToTabOn" : "resumeOn", { name }) : t(s.live ? "goToTab" : "resume");
   const def = !s.live && openerOf(openers?.default);
-  if (!def) return btn(s.live ? t("goToTab") : t("resume"), "primary", () => resume());
+  if (!def) return btn(label, "primary", () => resume());
   // Split: the default opener (its icons, its name on hover), and the others in a menu.
-  const main = el("button", { class: "btn primary", id: "resumeBtn", title: openerName(def) }, [...openerIcons(def), t("resume")]);
+  const main = el("button", { class: "btn primary", id: "resumeBtn", title: openerName(def) }, [...openerIcons(def), label]);
   main.onclick = () => resume();
   const more = el("button", { class: "btn primary more", id: "resumeMore", "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": t("resumeWith") });
   more.onclick = (e) => {
@@ -1374,7 +1386,7 @@ async function load() {
   if (machine !== was) return load();
   [items, accounts, classifier] = got;
   // After the list's own calls, not beside them: the browser's six connections to the server are theirs first.
-  if (!machine) { loadHerdr(); loadOpeners(); }
+  loadHerdr(); loadOpeners();
   // A color goes into style, and another machine's accounts can say anything: one that isn't a plain hex color
   // takes the palette's (the same as core/src/accounts.rs).
   accounts.forEach((a, i) => { if (!/^#[0-9a-f]{6}$/i.test(a.color)) a.color = PALETTE[i % PALETTE.length]; });
@@ -1401,6 +1413,9 @@ function switchMachine(next) {
   try { machine ? localStorage.setItem("machine", machine) : localStorage.removeItem("machine"); } catch {}
   selectedId = null;
   items = [];
+  // The machine shown's openers and herdr terminals: none until it answers.
+  openers = herdr = null;
+  renderRestore();
   loaded = false;
   loadError = null;
   if (machine && view === "insights") return showView("pending"), load();
