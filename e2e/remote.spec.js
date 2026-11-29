@@ -88,6 +88,26 @@ test("another machine's session resumes with that machine's openers: its default
   expect(resumes[1][2]).toBe(null);
 });
 
+test("another machine's openers are checked: one naming an unknown shell or app is left out, an icon that isn't a data: image dropped", async ({ page }) => {
+  w = makeWorld();
+  addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
+  srv = await launch(w);
+  const odd = { ...studioOpeners,
+    openers: [...studioOpeners.openers, { id: "zsh:wt", shell: "zsh", app: "wt" }, { id: "pwsh:kitty", shell: "pwsh", app: "kitty" }],
+    shells: { ...studioOpeners.shells, pwsh: { name: "PowerShell", icon: "https://example.com/x.png" } } };
+  await machines(["studio-device"], (device, method, path) => {
+    if (path === "/api/machine") return { json: { name: "Studio" } };
+    if (path === "/api/openers") return { json: odd };
+  });
+  await srv.init(page, () => localStorage.setItem("machine", "studio-device"));
+  page = await srv.open(page);
+  await page.locator("#list li .title", { hasText: "Rate limiter" }).click();
+  await expect(page.locator("#resumeBtn")).toHaveText("Resume on Studio");
+  await page.locator("#resumeMore").click();
+  await expect(page.locator(".menu [role=menuitem]")).toHaveText(["Command Prompt · Windows Terminal", "PowerShell · herdr"]);
+  await expect(page.locator("img[src^='http']")).toHaveCount(0);
+});
+
 test("another machine's herdr terminals are restored by that machine, and this one's stay off its screen", async ({ page }) => {
   w = makeWorld();
   const s = addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });

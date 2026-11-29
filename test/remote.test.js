@@ -56,6 +56,7 @@ test("a paired device reads this machine's openers and herdr status and restores
   assert.deepEqual(openers.json, (await srv.api("GET", "/api/openers")).json);
   const herdr = await remote("GET", "/api/herdr");
   assert.equal(herdr.status, 200);
+  assert.deepEqual(Object.keys(herdr.json), ["enabled", "available", "restorable"], "no local paths for the paired device");
   assert.equal(herdr.json.enabled, true);
   // Without hc here the restore is refused by the herdr code, not by remote control.
   assert.deepEqual((await remote("POST", "/api/restore-herdr")).json, { error: "no_hc" });

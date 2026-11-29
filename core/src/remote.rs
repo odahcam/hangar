@@ -34,7 +34,14 @@ impl Hangar {
     /// device chain and the Noise session it came through.
     pub fn handle_remote(&self, device: &str, method: &str, path: &str, body: &str) -> Reply {
         let reply = match self.remote_allowed(method, path) {
-            Ok(()) => self.handle(method, path, body),
+            Ok(()) => {
+                let mut r = self.handle(method, path, body);
+                // A paired device sees whether herdr is there and what it lost, not this machine's paths.
+                if path == "/api/herdr" && r.status < 400 {
+                    r.body = json!({ "enabled": r.body["enabled"], "available": r.body["available"], "restorable": r.body["restorable"] });
+                }
+                r
+            }
             Err(ApiError(status, error)) => Reply { status, body: json!({ "error": error }) },
         };
         if let Err(e) = self.log_remote(device, method, path, reply.status) {
