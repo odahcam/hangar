@@ -8,6 +8,10 @@ Hangar is sold as the way to reduce the anxiety of working with many Claude Code
 
 Every feature and behavior gets exhaustive e2e specs.
 
+## Decisions
+
+Every understanding and decision agreed in a session goes into `docs/decisions.md` when it's made, and is read before changing what it covers.
+
 ## CI
 
 - `.github/workflows/ci.yml` runs on pushes to `main`, on PRs and by hand; a branch without a PR runs it with
