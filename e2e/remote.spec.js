@@ -15,7 +15,7 @@ function machines(others, call) {
       machines: [{ device: "me-device", me: true, online: true }, ...others.map((device) => ({ device, me: false, online: true }))] } };
     if (path === "/api/remote") return { json: { enabled: false } };
     if (path !== "/api/cloud/call") return null;
-    const a = await call(body.device, body.method, body.path);
+    const a = await call(body.device, body.method, body.path, body.body);
     if (a) return a;
     // The page keeps polling after the test, while afterEach stops the core: those calls just fail.
     try { const res = await srv.api(body.method, body.path); return { status: res.status, json: res.json }; }
@@ -52,6 +52,93 @@ test("resuming a session of another machine says where it opens, and confirms it
   await row("Checkout redesign").locator(".title").click();
   await expect(page.locator("#detail").getByRole("button", { name: "Bring forward on Studio" })).toBeVisible();
   await expect(page.locator("#detail").getByRole("button", { name: "Go to terminal" })).toHaveCount(0);
+});
+
+// Another machine's openers, as its Hangar lists them: Resume opens with its default, the menu has its others.
+const studioOpeners = {
+  openers: [{ id: "pwsh:wt", shell: "pwsh", app: "wt" }, { id: "cmd:wt", shell: "cmd", app: "wt" }, { id: "pwsh:herdr", shell: "pwsh", app: "herdr" }],
+  shells: { pwsh: { name: "PowerShell", icon: "" }, cmd: { name: "Command Prompt", icon: "" } },
+  apps: { wt: { name: "Windows Terminal", icon: "" }, herdr: { name: "herdr", icon: "" } },
+  system: "pwsh:wt", preferred: { shell: "", app: "" }, default: "pwsh:wt",
+};
+
+test("another machine's session resumes with that machine's openers: its default, or one from its menu", async ({ page }) => {
+  w = makeWorld();
+  const s = addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
+  srv = await launch(w);
+  const resumes = [];
+  await machines(["studio-device"], (device, method, path, body) => {
+    if (path === "/api/machine") return { json: { name: "Studio" } };
+    if (path === "/api/openers") return { json: studioOpeners };
+    if (path.startsWith("/api/resume/")) { resumes.push([device, path, body]); return { json: { opened: true } }; }
+  });
+  await srv.init(page, () => localStorage.setItem("machine", "studio-device"));
+  page = await srv.open(page);
+  await page.locator("#list li .title", { hasText: "Rate limiter" }).click();
+  const main = page.locator("#resumeBtn");
+  await expect(main).toHaveText("Resume on Studio");
+  await expect(main).toHaveAttribute("title", "PowerShell · Windows Terminal");
+  await page.locator("#resumeMore").click();
+  await expect(page.locator(".menu [role=menuitem]")).toHaveText(["Command Prompt · Windows Terminal", "PowerShell · herdr"]);
+  await page.locator(".menu [role=menuitem]", { hasText: "PowerShell · herdr" }).click();
+  await expect(page.locator("#toast")).toHaveText("Opened on Studio");
+  expect(resumes).toEqual([["studio-device", `/api/resume/${s.id}`, { opener: "pwsh:herdr" }]]);
+  await page.locator("#resumeBtn").click();
+  await expect.poll(() => resumes.length).toBe(2);
+  expect(resumes[1][2]).toBe(null);
+});
+
+test("another machine's herdr terminals are restored by that machine, and this one's stay off its screen", async ({ page }) => {
+  w = makeWorld();
+  const s = addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
+  srv = await launch(w);
+  let lost = [{ terminal: "t7", session: s.id }];
+  const restores = [];
+  await machines(["studio-device"], (device, method, path) => {
+    if (path === "/api/machine") return { json: { name: "Studio" } };
+    if (path === "/api/herdr") return { json: { enabled: true, available: true, restorable: lost } };
+    if (path === "/api/restore-herdr") { restores.push(device); const r = lost; lost = []; return { json: { restored: r, failed: [] } }; }
+  });
+  page = await srv.open(page);
+  // This machine has none.
+  await expect(page.locator("#list li .title")).toHaveText(["Rate limiter"]);
+  await expect(page.locator("#restoreHerdr")).toBeHidden();
+  await page.locator("#machine").selectOption("studio-device");
+  const b = page.locator("#restoreHerdr");
+  await expect(b).toHaveText("Restore 1 in herdr");
+  await b.click();
+  await expect(page.locator("#toast")).toContainText("Sessions restored in herdr");
+  expect(restores).toEqual(["studio-device"]);
+  await expect(b).toBeHidden();
+  // Back on this machine, the other's terminals don't follow.
+  lost = [{ terminal: "t8", session: s.id }];
+  await page.locator("#remoteBack").click();
+  await expect(page.locator("#list li .title")).toHaveText(["Rate limiter"]);
+  await expect(b).toBeHidden();
+});
+
+test("the openers of the machine left behind never show on the next one's sessions", async ({ page }) => {
+  w = makeWorld();
+  addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
+  srv = await launch(w);
+  let release;
+  const held = new Promise((r) => { release = r; });
+  await machines(["studio-device"], async (device, method, path) => {
+    if (path === "/api/machine") return { json: { name: "Studio" } };
+    // The other machine's openers come late, after the switch back.
+    if (path === "/api/openers") { await held; return { json: studioOpeners }; }
+  });
+  await srv.init(page, () => localStorage.setItem("machine", "studio-device"));
+  page = await srv.open(page);
+  await page.locator("#list li .title", { hasText: "Rate limiter" }).click();
+  await page.locator("#remoteBack").click();
+  await page.locator("#list li .title", { hasText: "Rate limiter" }).click();
+  await expect(page.locator("#resumeBtn")).toHaveText("Resume");
+  const local = await page.locator("#resumeBtn").getAttribute("title");
+  release();
+  await page.waitForTimeout(500);
+  await expect(page.locator("#resumeBtn")).toHaveAttribute("title", local);
+  expect(local).not.toBe("PowerShell · Windows Terminal");
 });
 
 // Picking another machine empties the list at once and says whose sessions are coming: nothing of the machine left

@@ -22,6 +22,11 @@ const ALLOWED: &[(&str, &str)] = &[
     ("POST", "resume"),
     ("POST", "close"),
     ("POST", "dismiss-suggestion"),
+    // Resume and herdr on that machine, from another (docs/decisions.md): its openers and herdr status are read,
+    // its recovered terminals restored; their settings stay local.
+    ("GET", "openers"),
+    ("GET", "herdr"),
+    ("POST", "restore-herdr"),
 ];
 
 impl Hangar {
