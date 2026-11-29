@@ -146,7 +146,8 @@ test("the openers of the machine left behind never show on the next one's sessio
   await machines(["studio-device"], async (device, method, path) => {
     if (path === "/api/machine") return { json: { name: "Studio" } };
     // The other machine's openers come late, after the switch back.
-    if (path === "/api/openers") { await held; return { json: studioOpeners }; }
+    // Named apart from any machine's own (a Windows runner's default is PowerShell · Windows Terminal too).
+    if (path === "/api/openers") { await held; return { json: { ...studioOpeners, shells: { ...studioOpeners.shells, pwsh: { name: "Studio Shell", icon: "" } } } }; }
   });
   await srv.init(page, () => localStorage.setItem("machine", "studio-device"));
   page = await srv.open(page);
@@ -158,7 +159,7 @@ test("the openers of the machine left behind never show on the next one's sessio
   release();
   await page.waitForTimeout(500);
   await expect(page.locator("#resumeBtn")).toHaveAttribute("title", local);
-  expect(local).not.toBe("PowerShell · Windows Terminal");
+  expect(local).not.toBe("Studio Shell · Windows Terminal");
 });
 
 // Picking another machine empties the list at once and says whose sessions are coming: nothing of the machine left
