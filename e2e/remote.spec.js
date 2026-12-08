@@ -210,9 +210,9 @@ test("with another machine picked, Settings show and save this machine's, as the
   await expect(page.locator("#remoteBanner")).toContainText("Studio");
 });
 
-// The machine switch scopes the list, not the app: it sits with the list's controls, and Settings, which it doesn't
-// change, don't show it.
-test("the machine switch is with the list's controls, not on top, and away in Settings", async ({ page }) => {
+// The machine switch scopes the tabs, not the app: it sits beside them, and Settings, which it doesn't change, don't
+// show it.
+test("the machine switch is beside the tabs, not on top, and away in Settings", async ({ page }) => {
   w = makeWorld();
   addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
   srv = await launch(w);
@@ -220,7 +220,8 @@ test("the machine switch is with the list's controls, not on top, and away in Se
   page = await srv.open(page);
   const sw = page.getByRole("combobox", { name: "Machine" });
   await expect(sw).toBeVisible();
-  await expect(page.locator("#toolbar #machine")).toHaveCount(1);
+  await expect(page.locator("#tabs #machine")).toHaveCount(1);
+  await expect(page.locator("#tabs > *").last()).toHaveId("machine");
   await expect(page.locator("header #machine")).toHaveCount(0);
   await page.getByRole("button", { name: "Settings" }).click();
   await expect(sw).toBeHidden();
