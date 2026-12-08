@@ -1256,7 +1256,7 @@ function cloudPanel() {
     return panel(t("pCloud"), t("pCloudSub"), kids);
   }
   kids.push(el("div", { class: "meta" }, [el("span", { text: c.link.state === "online" ? t("cloudOnline") : c.link.state === "retrying" ? t("cloudRetrying") : t("cloudConnecting") }),
-    el("span", { text: t("thisDevice", { id: short(c.device) }) })]));
+    el("span", { text: t("thisDevice", { id: short(c.device) }) }), c.account ? el("span", { text: t("pCloudAccount", { id: short(c.account) }) }) : null]));
   const codeForm = (label) => {
     const input = el("input", { type: "text", maxlength: 9, placeholder: "ABC-123", "aria-label": t("pairCode"), autocomplete: "off" });
     const submit = el("button", { class: "btn", type: "submit", text: label });
@@ -1274,7 +1274,8 @@ function cloudPanel() {
     // Who the last code let in, with a way back: someone else may have read the code first.
     if (c.joined) kids.push(el("div", { class: "warn-box" }, [el("span", { text: t("joinedNow", { id: short(c.joined) }) }),
       el("div", {}, [actBtn(t("undo"), "danger", () => apiLocal("POST", "/api/cloud/remove", { device: c.joined }))])]));
-    kids.push(el("div", {}, [actBtn(t("addMachine"), "", () => apiLocal("POST", "/api/cloud/offer"))]));
+    // A machine joins the account, not the machine whose code it types: that one only vouches for it.
+    kids.push(el("div", {}, [actBtn(t("addMachine"), "", () => apiLocal("POST", "/api/cloud/offer"))]), el("div", { class: "meta", text: t("addMachineHint") }));
   } else if (trust === "not_paired") {
     kids.push(el("div", { class: "meta", text: c.joining ? t("pairing") : t("notPaired") }), codeForm(t("pair")));
     if (c.joinRefused) kids.push(el("div", { class: "warn", text: t("pairRefused") }));
@@ -1285,7 +1286,7 @@ function cloudPanel() {
       el("div", {}, [signIn(t("recover"), "danger", "/api/cloud/recover")]));
   }
   kids.push(el("div", {}, [actBtn(t("signOut"), "", () => apiLocal("POST", "/api/cloud/logout"))]));
-  return panel(t("pCloud"), c.account ? t("pCloudAccount", { id: short(c.account) }) : t("pCloudSub"), kids);
+  return panel(t("pCloud"), t("pCloudSub"), kids);
 }
 
 // Whether the account's other machines may control this one, and what they did.

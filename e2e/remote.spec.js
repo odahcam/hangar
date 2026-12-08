@@ -210,6 +210,35 @@ test("with another machine picked, Settings show and save this machine's, as the
   await expect(page.locator("#remoteBanner")).toContainText("Studio");
 });
 
+// A machine joins the account, not another machine (docs/decisions.md): the card says what its machines are, and the
+// button where the code goes; a machine not in the account yet is told the button's name.
+test("Your machines says machines join the account, and where the code is typed", async ({ page }) => {
+  w = makeWorld();
+  srv = await launch(w);
+  let trust = "member", offers = 0;
+  await srv.intercept(null, ({ path }) => {
+    if (path === "/api/cloud") return { json: { link: { state: "online" }, trust: { state: trust }, device: "me-device", account: "acct-123456789",
+      machines: [{ device: "me-device", me: true, online: true }], offer: offers ? "ABC123" : null } };
+    if (path === "/api/remote") return { json: { enabled: false, log: [], reads: [], denied: [] } };
+    if (path === "/api/cloud/offer") { offers++; return { json: { ok: true } }; }
+    return null;
+  });
+  page = await srv.open(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  const card = page.locator("#settings .panel", { has: page.locator("h2", { hasText: "Your machines" }) });
+  await expect(card.locator("h2 small")).toHaveText("the machines in your odahcam account: each one sees and controls Hangar on all the others");
+  await expect(card).toContainText("odahcam account acct-123");
+  await expect(card).toContainText("Gives a code to type on the new machine, under Settings › Your machines.");
+  await card.getByRole("button", { name: "Add a machine to the account" }).click();
+  await expect(card.locator(".warn-box strong")).toHaveText("ABC-123");
+  expect(offers).toBe(1);
+
+  trust = "not_paired";
+  await expect(card).toContainText("choose Add a machine to the account on one of them and type its code here", { timeout: 5000 });
+  await expect(card.getByRole("textbox", { name: "Code" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "Add a machine to the account" })).toHaveCount(0);
+});
+
 // Picking another machine empties the list at once and says whose sessions are coming: nothing of the machine left
 // stays on screen while the next one answers. The bar on top names the machine and leads back.
 test("switching machines shows the next one loading, never the last one's sessions", async ({ page }) => {
