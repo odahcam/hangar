@@ -306,6 +306,7 @@ let lastTab = view === "settings" ? "pending" : view;
 function showView(v) {
   if (v !== "settings") { lastTab = v; try { localStorage.setItem("view", v); } catch {} }
   view = v;
+  if (v === "settings") loadOwn();
   closeMenus(false);
   render();
 }
@@ -343,6 +344,27 @@ function checkedOpeners(o) {
   const list = (Array.isArray(o?.openers) ? o.openers : []).filter((x) => shells[x?.shell] && apps[x?.app] && typeof x.id === "string");
   return { ...o, shells, apps, openers: list };
 }
+// Settings are this machine's, the same whichever machine is shown (docs/decisions.md): they read and save here. With
+// another machine shown, they show a copy of this machine's state of their own (`own`), loaded when Settings opens and
+// after each load.
+let own = null;
+const here = () => machine ? own : { items, accounts, classifier, openers, herdr };
+async function loadOwn() {
+  const from = machine;
+  if (!from) return;
+  const get = (path) => apiLocal("GET", path);
+  let got;
+  try { got = await Promise.all(["/api/sessions", "/api/accounts", "/api/classifier", "/api/openers", "/api/herdr"].map(get)); } catch (e) {
+    if (from === machine && !own) toastError(failed(e));
+    return;
+  }
+  if (from !== machine) return;
+  const [i, a, c, o, h] = got;
+  own = { items: i, accounts: a, classifier: c, openers: o, herdr: h };
+  if (view === "settings" && !document.activeElement?.matches("input[type=text]")) render();
+}
+// What a change in Settings reloads: this machine's state, wherever it's kept.
+const reloadSettings = () => machine ? loadOwn() : Promise.all([loadHerdr(), loadOpeners(), apiLocal("GET", "/api/accounts").then((a) => { accounts = a; })]);
 const menuOpen = () => !!document.querySelector(".menu");
 const openerOf = (id) => openers?.openers.find((o) => o.id === id);
 // "PowerShell · Windows Terminal": the shell first, it matters more.
@@ -566,9 +588,8 @@ function render() {
   $("#settingsBtn").setAttribute("aria-pressed", set);
   if (ins || set) $("#empty").hidden = true;
   if (ins) return loadInsights();
-  // Settings are this machine's: with another one shown, its accounts aren't listed here as if they could be edited.
-  const local = machine ? [panel(t("pAccounts"), "", [el("div", { class: "meta", text: t("settingsLocalOnly", { name: machineName(machine) }) }),
-    el("div", {}, [btn(t("showThisMachine"), "", showThisMachine)])])] : [accountsPanel(), openersSettings(), classifierSettings(), herdrSettings()];
+  // Settings are this machine's whichever machine is shown (see `own`).
+  const local = here() ? [accountsPanel(), openersSettings(), classifierSettings(), herdrSettings()] : [el("div", { class: "meta", text: t("loading") })];
   if (set) return $("#settings").replaceChildren(...[el("div", {}, [btn(t("back"), "", settingsBack)]), ...local, cloudPanel(), remotePanel()].filter(Boolean));
   const qs = $("#q").value.toLowerCase(), p = $("#proj").value, liveOnly = $("#liveOnly").checked, suggestedOnly = $("#suggestedOnly").checked;
   const acct = multi() ? $("#acct").value : "";
@@ -1053,11 +1074,12 @@ async function loadTiles() {
 // One row per Claude Code config folder. Name and color are the user's; a folder Hangar found on its own can be
 // hidden, one added by hand removed.
 function accountsPanel() {
+  const { items, accounts, herdr } = here();
   const stats = (dir) => {
     const mine = items.filter((s) => s.account === dir);
     return { sessions: mine.length, pending: mine.filter((s) => s.status !== "done").length, live: mine.filter((s) => s.live).length };
   };
-  const save = (a, patch) => mutate(() => Object.assign(a, patch), () => api("PATCH", "/api/account", { dir: a.dir, ...patch }), { rerender: false });
+  const save = (a, patch) => mutate(() => Object.assign(a, patch), () => apiLocal("PATCH", "/api/account", { dir: a.dir, ...patch }), { rerender: false });
   const rows = accounts.map((a) => {
     const name = el("input", { type: "text", value: a.name, "aria-label": t("accountName") });
     name.onchange = () => save(a, { name: name.value });
@@ -1069,7 +1091,7 @@ function accountsPanel() {
       const v = keep.value.trim() === "" ? null : Math.floor(Number(keep.value));
       if (v !== null && !(v >= 1)) { keep.value = a.cleanupSet ? a.cleanupDays : ""; return toastError(t("failed", { msg: t("err_cleanup_days") })); }
       mutate(() => Object.assign(a, { cleanupDays: v ?? 30, cleanupSet: v !== null }),
-        () => api("PATCH", "/api/account", { dir: a.dir, cleanupDays: v }), { rerender: false });
+        () => apiLocal("PATCH", "/api/account", { dir: a.dir, cleanupDays: v }), { rerender: false });
     };
     // The SessionStart hook notes sessions on herdr terminals: offered with the herdr integration on.
     let hook = null;
@@ -1077,11 +1099,11 @@ function accountsPanel() {
       const box = el("input", { type: "checkbox", "aria-label": t("acctHook") });
       box.checked = a.sessionStartHook;
       box.onchange = () => mutate(() => Object.assign(a, { sessionStartHook: box.checked }),
-        () => api("PATCH", "/api/account", { dir: a.dir, sessionStartHook: box.checked }), { rerender: false });
+        () => apiLocal("PATCH", "/api/account", { dir: a.dir, sessionStartHook: box.checked }), { rerender: false });
       hook = el("label", { class: "keep hook" }, [box, " " + t("acctHook")]);
     }
-    const toggle = a.hidden ? actBtn(t("show"), "", () => api("PATCH", "/api/account", { dir: a.dir, hidden: false }))
-      : actBtn(a.added ? t("remove") : t("hide"), "", () => api("DELETE", "/api/account", { dir: a.dir }));
+    const toggle = a.hidden ? actBtn(t("show"), "", () => apiLocal("PATCH", "/api/account", { dir: a.dir, hidden: false }))
+      : actBtn(a.added ? t("remove") : t("hide"), "", () => apiLocal("DELETE", "/api/account", { dir: a.dir }));
     return el("div", { class: "a" + (a.hidden ? " off" : "") }, [color, name,
       el("div", {}, [el("div", { class: "dir", text: a.dir }), el("div", { class: "meta", text: a.hidden ? t("hiddenL") : t("acctCounts", stats(a.dir)) }),
         el("label", { class: "keep" }, [t("keepFor") + " ", keep, " " + t("keepUnit")]), hook]), toggle]);
@@ -1089,7 +1111,7 @@ function accountsPanel() {
   const input = el("input", { type: "text", placeholder: t("addFolderPlaceholder"), "aria-label": t("addFolder") });
   const submit = el("button", { class: "btn", type: "submit", text: t("addFolder") });
   const form = el("form", {}, [input, submit]);
-  form.onsubmit = (e) => { e.preventDefault(); act(() => api("POST", "/api/accounts", { dir: input.value }), t("folderAdded"), submit); };
+  form.onsubmit = (e) => { e.preventDefault(); act(() => apiLocal("POST", "/api/accounts", { dir: input.value }), t("folderAdded"), submit); };
   return panel(t("pAccounts"), t("pAccountsSub"), [el("div", { class: "accts" }, [...rows, form])]);
 }
 
@@ -1111,11 +1133,12 @@ function classifierPanel(c) {
 
 // Settings: which account's login done detection uses. Each session's own is the default; one account can be chosen.
 function classifierSettings() {
+  const { classifier, accounts } = here();
   if (!classifier) return null;
   const sel = el("select", { "aria-label": t("classifierAccount") }, [el("option", { value: "own", text: t("ownAccount") }),
-    ...shown().map((a) => el("option", { value: a.dir, text: a.name }))]);
+    ...accounts.filter((a) => !a.hidden).map((a) => el("option", { value: a.dir, text: a.name }))]);
   sel.value = classifier.account;
-  sel.onchange = () => mutate(() => { classifier.account = sel.value; }, () => api("PATCH", "/api/classifier", { account: sel.value }), { rerender: false });
+  sel.onchange = () => mutate(() => { classifier.account = sel.value; }, () => apiLocal("PATCH", "/api/classifier", { account: sel.value }), { rerender: false });
   return panel(t("pClassifier"), t("pClassifierSettingsSub"), [
     el("label", { class: "transfer" }, [t("classifierAccount") + " ", sel]),
     classifier.error ? el("div", { class: "warn", text: failed(new Error(classifier.error)) }) : null,
@@ -1126,9 +1149,10 @@ function classifierSettings() {
 // Two fields: the shell and the terminal, each the system's or one set here, with its icon. The shells listed are the
 // ones the chosen terminal takes.
 function openersSettings() {
+  const { openers } = here();
   if (!openers?.openers.length) return null;
   const [sysShell, sysApp] = (openers.system || ":").split(":");
-  const def = openerOf(openers.default);
+  const def = openers.openers.find((o) => o.id === openers.default);
   const field = (kind, label, ids, sys, current) => {
     const names = kind === "shell" ? openers.shells : openers.apps;
     const choice = (id) => {
@@ -1142,7 +1166,7 @@ function openersSettings() {
       e.stopPropagation();
       if (picker.getAttribute("aria-expanded") === "true") return closeMenus();
       openMenu(picker, [{ id: "", kids: choice("") }, ...ids.map((id) => ({ id, kids: choice(id) }))],
-        (id) => act(() => api("PATCH", "/api/openers", { [kind]: id }).then(loadOpeners), null, picker), value);
+        (id) => act(() => apiLocal("PATCH", "/api/openers", { [kind]: id }).then(reloadSettings), null, picker), value);
     };
     return el("div", { class: "pickwrap" }, [el("span", { text: label }), el("div", { class: "pickanchor" }, [picker])]);
   };
@@ -1159,10 +1183,10 @@ function openersSettings() {
 
 // herdr: the integration on or off, restoring on its own or only when asked, and the hc to call.
 function herdrSettings() {
+  const { herdr } = here();
   if (!herdr) return null;
   // herdr on or off adds or takes away its openers and the accounts' SessionStart hooks (off removes them).
-  const save = (patch, control) => act(() => api("PATCH", "/api/herdr", patch).then(() => Promise.all([loadHerdr(), loadOpeners(),
-    api("GET", "/api/accounts").then((a) => { accounts = a; })])), null, control);
+  const save = (patch, control) => act(() => apiLocal("PATCH", "/api/herdr", patch).then(reloadSettings), null, control);
   const on = el("input", { type: "checkbox", id: "herdrOn" });
   on.checked = herdr.enabled;
   on.onchange = () => save({ enabled: on.checked }, on);
@@ -1387,6 +1411,7 @@ async function load() {
   [items, accounts, classifier] = got;
   // After the list's own calls, not beside them: the browser's six connections to the server are theirs first.
   loadHerdr(); loadOpeners();
+  if (machine && view === "settings") loadOwn();
   // A color goes into style, and another machine's accounts can say anything: one that isn't a plain hex color
   // takes the palette's (the same as core/src/accounts.rs).
   accounts.forEach((a, i) => { if (!/^#[0-9a-f]{6}$/i.test(a.color)) a.color = PALETTE[i % PALETTE.length]; });
@@ -1414,7 +1439,8 @@ function switchMachine(next) {
   selectedId = null;
   items = [];
   // The machine shown's openers and herdr terminals: none until it answers.
-  openers = herdr = null;
+  openers = herdr = own = null;
+  if (view === "settings") loadOwn();
   renderRestore();
   loaded = false;
   loadError = null;

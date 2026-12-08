@@ -13,7 +13,7 @@ function machines(others, call) {
   return srv.intercept(null, async ({ path, body }) => {
     if (path === "/api/cloud") return { json: { link: { state: "online" }, trust: { state: "member" },
       machines: [{ device: "me-device", me: true, online: true }, ...others.map((device) => ({ device, me: false, online: true }))] } };
-    if (path === "/api/remote") return { json: { enabled: false } };
+    if (path === "/api/remote") return { json: { enabled: false, log: [], reads: [], denied: [] } };
     if (path !== "/api/cloud/call") return null;
     const a = await call(body.device, body.method, body.path, body.body);
     if (a) return a;
@@ -160,6 +160,54 @@ test("the openers of the machine left behind never show on the next one's sessio
   await page.waitForTimeout(500);
   await expect(page.locator("#resumeBtn")).toHaveAttribute("title", local);
   expect(local).not.toBe("Studio Shell · Windows Terminal");
+});
+
+// Settings are this machine's whichever machine is picked (docs/decisions.md): the same panels as normally, read and
+// saved here, nothing of the machine picked.
+test("with another machine picked, Settings show and save this machine's, as they do normally", async ({ page }) => {
+  w = makeWorld();
+  addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
+  srv = await launch(w);
+  await srv.api("PATCH", "/api/account", { dir: w.claude, name: "team" });
+  const calls = [];
+  await machines(["studio-device"], (device, method, path) => {
+    calls.push(`${method} ${path}`);
+    if (path === "/api/machine") return { json: { name: "Studio" } };
+    if (path === "/api/accounts") return { json: [{ dir: "/studio/.claude", name: "Studio account", color: "#2b7bd6", cleanupDays: 30, cleanupSet: false, sessionStartHook: false }] };
+    if (path === "/api/openers") return { json: { ...studioOpeners, shells: { ...studioOpeners.shells, pwsh: { name: "Studio Shell", icon: "" } } } };
+    if (path === "/api/herdr") return { json: { enabled: true, available: true, restorable: [] } };
+  });
+  page = await srv.open(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  // Openers and herdr come after the list: Settings as normal once both are in.
+  await expect(page.locator("#herdrOn")).toBeVisible();
+  await expect(page.locator("#appPicker")).toBeVisible();
+  const normal = await page.locator("#settings .panel > h2").allTextContents();
+  await page.getByRole("button", { name: "← Back" }).click();
+
+  await page.locator("#machine").selectOption("studio-device");
+  await expect(page.locator("#list li .title")).toHaveText(["Rate limiter"]);
+  await page.getByRole("button", { name: "Settings" }).click();
+  const settings = page.locator("#settings");
+  await expect(page.getByRole("textbox", { name: "Account name" })).toHaveValue("team");
+  await expect(settings.locator(".panel > h2")).toHaveText(normal);
+  expect(normal.join("|")).toMatch(/^Accounts.*\|Done detection.*\|herdr/);
+  // Studio is named only in the machines' list, as normally.
+  await expect(settings).not.toContainText("Studio account");
+  await expect(settings).not.toContainText("/studio/");
+  await expect(settings).not.toContainText("Studio Shell");
+  await expect(page.locator(".accts .meta").first()).toHaveText("1 sessions · 1 pending · 0 open");
+
+  await page.getByRole("combobox", { name: "Use the Claude login of" }).selectOption({ label: "team" });
+  await expect.poll(async () => (await srv.api("GET", "/api/classifier")).json.account).toBe(w.claude);
+  const name = page.getByRole("textbox", { name: "Account name" });
+  await name.fill("Team");
+  await name.press("Enter");
+  await expect.poll(async () => (await srv.api("GET", "/api/accounts")).json[0].name).toBe("Team");
+  expect(calls.filter((c) => !c.startsWith("GET "))).toEqual([]);
+  // Still Studio's sessions behind Settings.
+  await page.getByRole("button", { name: "← Back" }).click();
+  await expect(page.locator("#remoteBanner")).toContainText("Studio");
 });
 
 // Picking another machine empties the list at once and says whose sessions are coming: nothing of the machine left
