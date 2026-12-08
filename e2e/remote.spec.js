@@ -210,6 +210,24 @@ test("with another machine picked, Settings show and save this machine's, as the
   await expect(page.locator("#remoteBanner")).toContainText("Studio");
 });
 
+// The machine switch scopes the list, not the app: it sits with the list's controls, and Settings, which it doesn't
+// change, don't show it.
+test("the machine switch is with the list's controls, not on top, and away in Settings", async ({ page }) => {
+  w = makeWorld();
+  addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
+  srv = await launch(w);
+  await machines(["studio-device"], (device, method, path) => { if (path === "/api/machine") return { json: { name: "Studio" } }; });
+  page = await srv.open(page);
+  const sw = page.getByRole("combobox", { name: "Machine" });
+  await expect(sw).toBeVisible();
+  await expect(page.locator("#toolbar #machine")).toHaveCount(1);
+  await expect(page.locator("header #machine")).toHaveCount(0);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(sw).toBeHidden();
+  await page.getByRole("button", { name: "← Back" }).click();
+  await expect(sw).toBeVisible();
+});
+
 // A machine joins the account, not another machine (docs/decisions.md): the card says what its machines are, and the
 // button where the code goes; a machine not in the account yet is told the button's name.
 test("Your machines says machines join the account, and where the code is typed", async ({ page }) => {
