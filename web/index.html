@@ -31,6 +31,7 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-
 nav { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 12px; }
 nav button { font: 500 13px var(--sans); border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
 nav button[aria-pressed=true] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+nav select { font: 13px var(--sans); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin-left: 8px; max-width: 220px; text-overflow: ellipsis; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .toolbar input, .toolbar select { font: 13px var(--sans); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
 .toolbar input { flex: 1 1 220px; min-width: 0; }
@@ -247,12 +248,12 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
     <button data-v="pending" data-i18n="tabPending"></button>
     <button data-v="done" data-i18n="tabDone"></button>
     <button data-v="insights" data-i18n="tabInsights"></button>
+    <!-- The machine whose sessions are listed: it scopes the tabs, not Settings, so it sits beside them. -->
+    <select id="machine" data-i18n-label="machine" hidden></select>
   </nav>
   <div id="insights" hidden></div>
   <div id="settings" hidden></div>
   <div class="toolbar" id="toolbar">
-    <!-- The machine whose sessions are listed: it scopes the list, not Settings, so it sits with the list's controls. -->
-    <select id="machine" data-i18n-label="machine" hidden></select>
     <input type="search" id="q" data-i18n-placeholder="filterPlaceholder" data-i18n-label="filter">
     <select id="acct" data-i18n-label="account" hidden></select>
     <select id="proj" data-i18n-label="project"></select>
