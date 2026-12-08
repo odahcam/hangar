@@ -26,10 +26,8 @@
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--sans); }
 .wrap { max-width: 1180px; margin: 0 auto; padding: 24px 16px 64px; }
-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; margin-bottom: 14px; }
-h1 { font-size: 20px; margin: 0; flex: 1; }
-#locale { font: 12px var(--sans); color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
-.counts { font: 12px var(--mono); color: var(--muted); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
+.counts { font: 12px var(--mono); color: var(--muted); flex: 1; }
 nav { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 12px; }
 nav button { font: 500 13px var(--sans); border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
 nav button[aria-pressed=true] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
@@ -239,11 +237,9 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
 <body>
 <div class="wrap">
   <div class="remote-bar" id="remoteBanner" role="status" hidden><span class="msg"></span><button class="btn" id="remoteBack" data-i18n="showThisMachine"></button></div>
+  <!-- No app name: the window's title bar has it. -->
   <header>
-    <h1>Hangar</h1>
     <span class="counts" id="counts" data-i18n="loading"></span>
-    <select id="machine" data-i18n-label="machine" hidden></select>
-    <select id="locale" data-i18n-label="language"><option value="en">English</option><option value="pt">Português</option></select>
     <button class="btn" id="settingsBtn" data-i18n-label="settings">⚙</button>
   </header>
   <div class="tiles" id="tiles"></div>
@@ -255,6 +251,8 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
   <div id="insights" hidden></div>
   <div id="settings" hidden></div>
   <div class="toolbar" id="toolbar">
+    <!-- The machine whose sessions are listed: it scopes the list, not Settings, so it sits with the list's controls. -->
+    <select id="machine" data-i18n-label="machine" hidden></select>
     <input type="search" id="q" data-i18n-placeholder="filterPlaceholder" data-i18n-label="filter">
     <select id="acct" data-i18n-label="account" hidden></select>
     <select id="proj" data-i18n-label="project"></select>
@@ -281,15 +279,15 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
 for (const e of document.querySelectorAll("[data-i18n]")) e.textContent = t(e.dataset.i18n);
 for (const e of document.querySelectorAll("[data-i18n-placeholder]")) e.placeholder = t(e.dataset.i18nPlaceholder);
 for (const e of document.querySelectorAll("[data-i18n-label]")) e.setAttribute("aria-label", t(e.dataset.i18nLabel));
-document.querySelector("#locale").value = LOCALE;
-document.querySelector("#locale").onchange = (e) => setLocale(e.target.value);
 const $ = (s) => document.querySelector(s);
 let items = [], accounts = [], classifier = null, view = "pending", dragId = null;
 // Accounts are only shown once there is more than one to tell apart.
 const shown = () => accounts.filter((a) => !a.hidden);
 const multi = () => shown().length > 1;
 const accountOf = (dir) => accounts.find((a) => a.dir === dir);
-try { const v = location.hash.slice(1) || localStorage.getItem("view"); if (["done", "insights", "settings"].includes(v)) view = v; } catch {}
+try { const v = location.hash.slice(1) || sessionStorage.getItem("reopen") || localStorage.getItem("view"); if (["done", "insights", "settings"].includes(v)) view = v; } catch {}
+// Settings reopen once after the reload a language change makes, not on every start.
+try { sessionStorage.removeItem("reopen"); } catch {}
 let sortRev = false;
 try {
   const v = localStorage.getItem("sort"); if ([...$("#sort").options].some((o) => o.value === v)) $("#sort").value = v;
@@ -589,7 +587,7 @@ function render() {
   if (ins || set) $("#empty").hidden = true;
   if (ins) return loadInsights();
   // Settings are this machine's whichever machine is shown (see `own`).
-  const local = here() ? [accountsPanel(), openersSettings(), classifierSettings(), herdrSettings()] : [el("div", { class: "meta", text: t("loading") })];
+  const local = here() ? [accountsPanel(), openersSettings(), classifierSettings(), herdrSettings(), languageSettings()] : [el("div", { class: "meta", text: t("loading") })];
   if (set) return $("#settings").replaceChildren(...[el("div", {}, [btn(t("back"), "", settingsBack)]), ...local, cloudPanel(), remotePanel()].filter(Boolean));
   const qs = $("#q").value.toLowerCase(), p = $("#proj").value, liveOnly = $("#liveOnly").checked, suggestedOnly = $("#suggestedOnly").checked;
   const acct = multi() ? $("#acct").value : "";
@@ -1179,6 +1177,14 @@ function openersSettings() {
     field("shell", t("shell"), shells, sysShell, openers.preferred?.shell),
     el("div", { class: "meta pickhint", text: t("shellHint") }),
   ]);
+}
+
+// The UI's language, in Settings: an app, not a website with a picker on top.
+function languageSettings() {
+  const sel = el("select", { id: "locale", "aria-label": t("language") }, [el("option", { value: "en", text: "English" }), el("option", { value: "pt", text: "Português" })]);
+  sel.value = LOCALE;
+  sel.onchange = () => { try { sessionStorage.setItem("reopen", "settings"); } catch {} setLocale(sel.value); };
+  return panel(t("language"), "", [el("label", { class: "transfer" }, [t("language") + " ", sel])]);
 }
 
 // herdr: the integration on or off, restoring on its own or only when asked, and the hc to call.
