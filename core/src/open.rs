@@ -442,7 +442,6 @@ impl Hangar {
 #[cfg(windows)]
 const WT_ICON: &str = "<wt>";
 
-#[cfg(target_os = "macos")]
 pub(crate) fn spawn_detached(mut c: std::process::Command) -> Result<(), String> {
     use std::process::Stdio;
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
