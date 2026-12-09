@@ -80,12 +80,41 @@ test("another machine's session resumes with that machine's openers: its default
   await expect(main).toHaveAttribute("title", "PowerShell · Windows Terminal");
   await page.locator("#resumeMore").click();
   await expect(page.locator(".menu [role=menuitem]")).toHaveText(["Command Prompt · Windows Terminal", "PowerShell · herdr"]);
-  await page.locator(".menu [role=menuitem]", { hasText: "PowerShell · herdr" }).click();
+  await page.locator(".menu [role=menuitem]", { hasText: "Command Prompt · Windows Terminal" }).click();
   await expect(page.locator("#toast")).toHaveText("Opened on Studio");
-  expect(resumes).toEqual([["studio-device", `/api/resume/${s.id}`, { opener: "pwsh:herdr" }]]);
+  expect(resumes).toEqual([["studio-device", `/api/resume/${s.id}`, { opener: "cmd:wt" }]]);
   await page.locator("#resumeBtn").click();
   await expect.poll(() => resumes.length).toBe(2);
   expect(resumes[1][2]).toBe(null);
+});
+
+test("Resume in another machine's herdr asks where among that machine's spaces, and opens its window from here", async ({ page }) => {
+  w = makeWorld();
+  const s = addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
+  srv = await launch(w);
+  let window = false;
+  const asked = [];
+  await machines(["studio-device"], (device, method, path, body) => {
+    if (path === "/api/machine") return { json: { name: "Studio" } };
+    if (path === "/api/openers") return { json: studioOpeners };
+    if (path.startsWith("/api/herdr-places/")) { asked.push(`${device} ${path}`); return { json: window ? { app: true, window: true, suggested: "spS", spaces: [{ id: "spS", name: "studio-api", active: true, tabs: [{ id: "tbS", name: "1", active: true }] }] } : { app: true, window: false, spaces: [] } }; }
+    if (path === "/api/herdr-window") { asked.push(`${device} ${path}`); window = true; return { json: { window: true } }; }
+    if (path.startsWith("/api/resume/")) { asked.push(`${device} ${path} ${JSON.stringify(body)}`); return { json: { opened: true } }; }
+  });
+  await srv.init(page, () => localStorage.setItem("machine", "studio-device"));
+  page = await srv.open(page);
+  await page.locator("#list li .title", { hasText: "Rate limiter" }).click();
+  await page.locator("#resumeMore").click();
+  await page.locator(".menu [role=menuitem]", { hasText: "PowerShell · herdr" }).click();
+  const d = page.getByRole("dialog", { name: "Open in herdr" });
+  await expect(d).toContainText("herdr's window is closed.");
+  await d.getByRole("button", { name: "Open herdr's window to choose" }).click();
+  await expect(d.locator("legend")).toHaveText(["studio-api"]);
+  await d.getByRole("radio", { name: "Beside tab 1" }).check();
+  await d.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(page.locator("#toast")).toHaveText("Opened on Studio");
+  expect(asked).toEqual([`studio-device /api/herdr-places/${s.id}`, "studio-device /api/herdr-window", `studio-device /api/herdr-places/${s.id}`,
+    `studio-device /api/resume/${s.id} ${JSON.stringify({ opener: "pwsh:herdr", herdr: { tab: "tbS" } })}`]);
 });
 
 test("another machine's openers are checked: one naming an unknown shell or app is left out, an icon that isn't a data: image dropped", async ({ page }) => {

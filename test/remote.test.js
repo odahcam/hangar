@@ -69,6 +69,17 @@ test("a paired device reads this machine's openers and herdr status and restores
   }
 });
 
+test("a paired device lists where Resume can open a session in this machine's herdr, and opens its window", async () => {
+  const s = addSession(w, { turns: [{ user: "a" }] });
+  srv = await startServer(w, { HANGAR_TEST_REMOTE: "1" });
+  await srv.api("PATCH", "/api/remote", { enabled: true });
+  const r = await remote("GET", `/api/herdr-places/${s.id}`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json, (await srv.api("GET", `/api/herdr-places/${s.id}`)).json);
+  // Without herdr-app here, opening its window is refused by the herdr code, not by remote control.
+  assert.deepEqual((await remote("POST", "/api/herdr-window")).json, { error: "no_herdr_app" });
+});
+
 test("accepted remote changes are logged with their device; reads and refusals are counted", async () => {
   const s = addSession(w, { turns: [{ user: "a" }] });
   srv = await startServer(w, { HANGAR_TEST_REMOTE: "1" });
