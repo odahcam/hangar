@@ -102,6 +102,29 @@ fn terminals(bin: &str) -> Option<Vec<Term>> {
     Some(addrs.filter_map(|a| term(bin, a)).collect())
 }
 
+/// Where Resume opens a session in herdr, as the person chose it (docs/decisions.md): in herdr-core with no window
+/// ("background"), a new tab in a space ({space}; null: a new space here), or a pane beside a tab's ({tab}).
+pub(crate) enum Place {
+    Background,
+    Space(Option<String>),
+    Tab(String),
+}
+
+impl Place {
+    /// The resume body's `herdr`; None when it's left out.
+    pub(crate) fn parse(v: &Value) -> ApiResult<Option<Place>> {
+        let id = |k: &str| v[k].as_str().filter(|s| !s.is_empty() && s.len() <= 200).map(String::from);
+        Ok(Some(match v {
+            Value::Null => return Ok(None),
+            Value::String(s) if s == "background" => Place::Background,
+            Value::Object(o) if o.contains_key("tab") => Place::Tab(id("tab").ok_or_else(|| ApiError(400, "herdr".into()))?),
+            Value::Object(o) if o.get("space") == Some(&Value::Null) => Place::Space(None),
+            Value::Object(o) if o.contains_key("space") => Place::Space(Some(id("space").ok_or_else(|| ApiError(400, "herdr".into()))?)),
+            _ => return Err(ApiError(400, "herdr".into())),
+        }))
+    }
+}
+
 /// Where the herdr space session `id` last ran in is kept (meta).
 fn space_key(id: &str) -> String {
     format!("herdr_space:{id}")
@@ -321,42 +344,112 @@ impl Hangar {
         }
     }
 
-    /// A new herdr tab for session `session` running `argv` in `cwd`: through the window app, else as a kept terminal
-    /// of hc's own.
-    pub(crate) fn herdr_open(&self, session: &str, cwd: &str, argv: &[String]) -> Result<(), String> {
-        if let Some(app) = self.herdr_app() {
-            // A tab opens in the space shown, which may be another machine's: the tab goes to one of this machine's
-            // spaces. The space the session last ran in, if it's still there; else the one with a terminal in the
-            // session's folder (or the deepest folder holding it), since a space's own folder doesn't say where its
-            // terminals are; else the one shown, else the first; with none, a space of its own here (machine "" is
-            // this computer).
-            let json_argv = Value::from(argv.to_vec()).to_string();
-            let spaces = serde_json::from_str::<Value>(&run(&app, &["ls"], HC_WAIT).out).unwrap_or(Value::Null);
-            let local: Vec<&Value> = spaces["spaces"].as_array().into_iter().flatten().filter(|s| s["machine"].is_null()).collect();
-            let cwds: HashMap<String, String> = self.hc().and_then(|b| json_of(&b, &["ls", "--json"])).and_then(|v| {
-                Some(v["terminals"].as_array()?.iter().filter_map(|t| Some((t["address"].as_str()?.to_string(), t["cwd"].as_str()?.to_string()))).collect())
-            }).unwrap_or_default();
-            let depth = |s: &&Value| {
-                let terms = s["tabs"].as_array().into_iter().flatten().flat_map(|t| t["terminals"].as_array().into_iter().flatten());
-                terms.filter_map(|t| cwds.get(t["terminal"].as_str()?)).filter(|c| Path::new(cwd).starts_with(c.as_str())).map(|c| c.len()).max()
-            };
-            let last = self.herdr_meta(&space_key(session));
-            let space = local.iter().find(|s| last.is_some() && s["id"].as_str() == last.as_deref()).copied()
-                .or_else(|| local.iter().filter_map(|s| Some((depth(s)?, s["active"] == true, *s))).max_by_key(|(n, active, _)| (*n, *active)).map(|(.., s)| s))
-                .or_else(|| local.iter().find(|s| s["active"] == true).copied())
-                .or_else(|| local.first().copied())
-                .and_then(|s| s["id"].as_str());
-            let o = match space {
-                Some(id) => run(&app, &["do", "tab.new", "--space", id, "--folder", cwd, "--argv", &json_argv], HC_WAIT),
-                None => run(&app, &["do", "space.new", "--machine", "", "--folder", cwd, "--argv", &json_argv], HC_WAIT),
-            };
-            if o.ok {
-                self.herdr_front();
-                return Ok(());
+    /// This machine's spaces in herdr's window (another machine's are left out); None when no window is open or there's
+    /// no window app (`app` says which: herdr-app ran, or wasn't found).
+    fn herdr_spaces(&self) -> (bool, Option<Vec<Value>>) {
+        let Some(app) = self.herdr_app() else { return (false, None) };
+        let o = run(&app, &["ls"], HC_WAIT);
+        if o.missing {
+            return (false, None);
+        }
+        let ls = serde_json::from_str::<Value>(&o.out).ok().filter(|_| o.ok);
+        let local = ls.map(|v| v["spaces"].as_array().into_iter().flatten().filter(|s| s["machine"].is_null()).cloned().collect());
+        (true, local)
+    }
+
+    /// The space Resume suggests for session `session` in `cwd`: the one it last ran in, if it's still there; else the
+    /// one with a terminal in the session's folder (or the deepest folder holding it), since a space's own folder
+    /// doesn't say where its terminals are; else the one shown, else the first.
+    fn herdr_suggest(&self, session: &str, cwd: &str, local: &[Value]) -> Option<String> {
+        let cwds: HashMap<String, String> = self.hc().and_then(|b| json_of(&b, &["ls", "--json"])).and_then(|v| {
+            Some(v["terminals"].as_array()?.iter().filter_map(|t| Some((t["address"].as_str()?.to_string(), t["cwd"].as_str()?.to_string()))).collect())
+        }).unwrap_or_default();
+        let depth = |s: &Value| {
+            let terms = s["tabs"].as_array().into_iter().flatten().flat_map(|t| t["terminals"].as_array().into_iter().flatten());
+            terms.filter_map(|t| cwds.get(t["terminal"].as_str()?)).filter(|c| Path::new(cwd).starts_with(c.as_str())).map(|c| c.len()).max()
+        };
+        let last = self.herdr_meta(&space_key(session));
+        local.iter().find(|s| last.is_some() && s["id"].as_str() == last.as_deref())
+            .or_else(|| local.iter().filter_map(|s| Some((depth(s)?, s["active"] == true, s))).max_by_key(|(n, active, _)| (*n, *active)).map(|(.., s)| s))
+            .or_else(|| local.iter().find(|s| s["active"] == true))
+            .or_else(|| local.first())
+            .and_then(|s| s["id"].as_str().map(String::from))
+    }
+
+    /// GET /api/herdr-places/<id>: where Resume can open session `id` in herdr, for the person to choose
+    /// (docs/decisions.md): whether there's a window app and a window open, this machine's spaces and their tabs, and
+    /// the space suggested.
+    pub(crate) fn herdr_places(&self, id: &str) -> ApiResult {
+        let t = db::get_t(&self.db(), id)?.ok_or_else(|| ApiError(404, "unknown_session".into()))?;
+        let (app, local) = self.herdr_spaces();
+        let Some(local) = local else { return Ok(json!({ "app": app, "window": false, "spaces": [] })) };
+        let suggested = self.herdr_suggest(id, t.cwd.as_deref().unwrap_or(""), &local);
+        let spaces: Vec<Value> = local.iter().map(|s| json!({ "id": s["id"], "name": s["name"], "active": s["active"],
+            "tabs": s["tabs"].as_array().into_iter().flatten().map(|t| json!({ "id": t["id"], "name": t["name"], "active": t["active"] })).collect::<Vec<_>>() })).collect();
+        Ok(json!({ "app": true, "window": true, "spaces": spaces, "suggested": suggested }))
+    }
+
+    /// POST /api/herdr-window: herdr's window opened, once it answers (a cold start takes a few seconds).
+    pub(crate) fn herdr_window(&self) -> ApiResult {
+        let app = self.herdr_app().ok_or_else(|| ApiError(404, "no_herdr_app".into()))?;
+        if self.herdr_spaces().1.is_some() {
+            return Ok(json!({ "window": true }));
+        }
+        #[cfg(target_os = "macos")]
+        let started = if self.discover { proc::run(&crate::platform::macos::open_bin(), &["-b", "dev.herdr.app"], HC_WAIT).ok } else { false };
+        #[cfg(not(target_os = "macos"))]
+        let started = false;
+        if !started {
+            crate::open::spawn_detached(proc::command(&app)).map_err(|e| ApiError(500, e))?;
+        }
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < end {
+            if self.herdr_spaces().1.is_some() {
+                return Ok(json!({ "window": true }));
             }
-            if !o.missing {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        Err(ApiError(504, "herdr_window".into()))
+    }
+
+    /// Session `session` (`argv` in `cwd`) opened in herdr where `place` says: in herdr-core with no window, in a
+    /// space's new tab, in a pane beside a tab's, in a new space of this machine; with no place (the API, a caller
+    /// that didn't ask), a new tab in the space suggested, or with no window open, in herdr-core.
+    pub(crate) fn herdr_open(&self, session: &str, cwd: &str, argv: &[String], place: Option<&Place>) -> Result<(), String> {
+        let json_argv = Value::from(argv.to_vec()).to_string();
+        let local = match place {
+            Some(Place::Background) => None,
+            _ => self.herdr_spaces().1,
+        };
+        if let (Some(app), Some(local)) = (self.herdr_app(), local) {
+            let known = |id: &str| local.iter().any(|s| s["id"] == id);
+            let has_tab = |id: &str| local.iter().flat_map(|s| s["tabs"].as_array().into_iter().flatten()).any(|t| t["id"] == id);
+            let o = match place {
+                Some(Place::Tab(tab)) if has_tab(tab) => {
+                    let shown = run(&app, &["do", "tab.select", "--id", tab], HC_WAIT);
+                    if !shown.ok {
+                        return Err(herdr_app_error(&shown));
+                    }
+                    run(&app, &["do", "terminal.open", "--place", "right", "--folder", cwd, "--argv", &json_argv], HC_WAIT)
+                }
+                Some(Place::Space(Some(id))) if known(id) => run(&app, &["do", "tab.new", "--space", id, "--folder", cwd, "--argv", &json_argv], HC_WAIT),
+                Some(Place::Tab(_) | Place::Space(Some(_))) => return Err("herdr_place_gone".into()),
+                // A space of its own here (machine "" is this computer).
+                Some(Place::Space(None)) => run(&app, &["do", "space.new", "--machine", "", "--folder", cwd, "--argv", &json_argv], HC_WAIT),
+                _ => match self.herdr_suggest(session, cwd, &local) {
+                    Some(id) => run(&app, &["do", "tab.new", "--space", &id, "--folder", cwd, "--argv", &json_argv], HC_WAIT),
+                    None => run(&app, &["do", "space.new", "--machine", "", "--folder", cwd, "--argv", &json_argv], HC_WAIT),
+                },
+            };
+            if !o.ok {
                 return Err(herdr_app_error(&o));
             }
+            self.herdr_front();
+            return Ok(());
+        }
+        // A place in the window, with none open (it closed meanwhile): said, not put in the background instead.
+        if matches!(place, Some(Place::Tab(_) | Place::Space(_))) {
+            return Err("herdr_window".into());
         }
         let bin = self.hc().ok_or("no_hc")?;
         let mut args = vec!["run", "--bg", "--keep", "--no-parent", "--cwd", cwd, "--"];

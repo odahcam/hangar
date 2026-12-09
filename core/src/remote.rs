@@ -27,6 +27,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("GET", "openers"),
     ("GET", "herdr"),
     ("POST", "restore-herdr"),
+    // Where Resume opens a session in that machine's herdr, chosen from another (docs/decisions.md): its spaces and
+    // tabs listed, its window opened.
+    ("GET", "herdr-places"),
+    ("POST", "herdr-window"),
 ];
 
 impl Hangar {

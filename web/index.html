@@ -120,6 +120,15 @@ details p { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 .detail.overview > .block, .detail.overview > .warn-box { margin-top: 22px; }
 .detail.overview > .block + .block { border-top: 1px solid var(--line); padding-top: 22px; }
 .detail.overview > .block > .k:first-child { margin-bottom: 6px; }
+/* Where in herdr a session opens. */
+.herdr-place { background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 64px); }
+.herdr-place::backdrop { background: rgb(0 0 0 / 0.35); }
+.herdr-place h2 { font-size: 15px; margin: 0 0 10px; }
+.herdr-place .places { display: flex; flex-direction: column; gap: 10px; }
+.herdr-place .group { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 8px; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.herdr-place legend { font-weight: 600; font-size: 13px; padding: 0 4px; }
+.herdr-place .place { font-size: 13px; cursor: pointer; }
+.herdr-place .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .warn-box { background: var(--attention-soft); color: var(--attention); border-radius: 6px; padding: 8px 10px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 textarea { width: 100%; box-sizing: border-box; font: 13px var(--sans); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; min-height: 32px; }
 .status { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -422,7 +431,7 @@ let loadError = null;
 try { machine = localStorage.getItem("machine") || ""; } catch {}
 // The other machines' names are remembered, so a list that comes (or fails) before they answer still names its machine.
 try { machineNames = JSON.parse(localStorage.getItem("machineNames")) || {}; } catch {}
-const REMOTE_OK = /^(GET \/api\/(sessions|accounts|machine|openers|herdr)$|PATCH \/api\/session\/|POST \/api\/(order$|restore-herdr$|resume\/|close\/|dismiss-suggestion\/))/;
+const REMOTE_OK = /^(GET \/api\/(sessions|accounts|machine|openers|herdr)$|GET \/api\/herdr-places\/|PATCH \/api\/session\/|POST \/api\/(order$|restore-herdr$|herdr-window$|resume\/|close\/|dismiss-suggestion\/))/;
 // With another machine shown, anything outside that list is refused here rather than run on this machine: the
 // screen shows the other machine, and the same ~/.claude path exists on both.
 async function api(method, path, body) {
@@ -686,8 +695,17 @@ function resumeBtn(s) {
 // Another machine's session opens there, through its Hangar, with its openers (docs/decisions.md).
 function resumeBtnOf(s) {
   const name = machine && machineName(machine);
-  const resume = (opener) => settle(s, name ? t("openingOn", { name }) : t("opening"),
-    () => api("POST", `/api/resume/${s.id}`, opener ? { opener } : undefined), true, name ? t("openedOn", { name }) : undefined);
+  const open = (opener, place) => settle(s, name ? t("openingOn", { name }) : t("opening"),
+    () => api("POST", `/api/resume/${s.id}`, opener || place !== undefined ? { opener: opener || null, herdr: place } : undefined), true, name ? t("openedOn", { name }) : undefined);
+  // In herdr the person says where, every time (docs/decisions.md); not for a session going back into the herdr
+  // terminal that lost it, which Resume with the default restores in place.
+  const resume = async (opener) => {
+    const inHerdr = !s.live && openerOf(opener || openers?.default)?.app === "herdr";
+    const inPlace = !opener && herdr?.restorable?.some((r) => r.session === s.id);
+    if (!inHerdr || inPlace) return open(opener);
+    const place = await herdrPlace(s);
+    if (place !== undefined) open(opener, place);
+  };
   const label = name ? t(s.live ? "goToTabOn" : "resumeOn", { name }) : t(s.live ? "goToTab" : "resume");
   const def = !s.live && openerOf(openers?.default);
   if (!def) return btn(label, "primary", () => resume());
@@ -704,6 +722,66 @@ function resumeBtnOf(s) {
   // While it settles, the main half says so and both wait.
   if (settling.get(s.id)) { more.disabled = true; settlingBtn(main, s, true); }
   return split;
+}
+// Where in herdr session `s` opens, asked in a dialog: a space's new tab, beside one of its tabs, a new space, or in
+// the background (herdr-core, no window). With herdr's window closed it can be opened from here to choose. Resolves
+// the place (Place in core/src/herdr.rs), or undefined when cancelled.
+function herdrPlace(s) {
+  return new Promise((resolve) => {
+    const from = machine;
+    const dlg = el("dialog", { class: "herdr-place", "aria-labelledby": "herdrPlaceTitle" });
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; dlg.close(); dlg.remove(); resolve(v); };
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); finish(undefined); });
+    const body = el("div", { class: "places" }, [el("div", { class: "meta", text: t("loading") })]);
+    const ok = el("button", { class: "btn primary", type: "submit", text: t("herdrOpen"), disabled: "" });
+    const cancel = el("button", { class: "btn", type: "button", text: t("cancel") });
+    cancel.onclick = () => finish(undefined);
+    const form = el("form", {}, [el("h2", { id: "herdrPlaceTitle", text: t("herdrWhere") }), body, el("div", { class: "actions" }, [cancel, ok])]);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const v = form.querySelector("input[name=place]:checked")?.value;
+      if (v) finish(JSON.parse(v));
+    };
+    dlg.append(form);
+    document.body.append(dlg);
+    dlg.showModal();
+    const choice = (value, label, checked) => {
+      const r = el("input", { type: "radio", name: "place", value: JSON.stringify(value) });
+      r.checked = checked;
+      return el("label", { class: "place" }, [r, " " + label]);
+    };
+    const background = (checked) => el("div", { class: "group" }, [choice("background", t("herdrBackground"), checked)]);
+    async function fill() {
+      let p;
+      try { p = await api("GET", `/api/herdr-places/${s.id}`); } catch (e) {
+        if (!done) body.replaceChildren(el("div", { class: "warn", text: failed(e) }), background(true));
+        ok.disabled = false;
+        return;
+      }
+      // Another machine picked meanwhile: this one's places don't go on asking.
+      if (done || from !== machine) return finish(undefined);
+      // No window app there: only herdr-core can take it.
+      if (!p.app) return finish("background");
+      if (!p.window) {
+        const opener = el("button", { class: "btn", type: "button", text: t("herdrOpenWindow") });
+        opener.onclick = async () => {
+          opener.disabled = true; opener.setAttribute("aria-busy", "true");
+          try { await api("POST", "/api/herdr-window"); } catch (e) { toastError(failed(e)); opener.disabled = false; opener.removeAttribute("aria-busy"); return; }
+          fill();
+        };
+        body.replaceChildren(el("div", { class: "meta", text: t("herdrClosed") }), el("div", {}, [opener]), background(true));
+      } else {
+        const pick = p.suggested ?? null;
+        body.replaceChildren(...p.spaces.map((sp) => el("fieldset", { class: "group" }, [el("legend", { text: sp.name || sp.id }),
+          choice({ space: sp.id }, t("herdrNewTab"), sp.id === pick),
+          ...sp.tabs.map((tb) => choice({ tab: tb.id }, t("herdrBeside", { tab: tb.name || tb.id }), false))])),
+          el("div", { class: "group" }, [choice({ space: null }, t("herdrNewSpace"), pick === null)]), background(false));
+      }
+      ok.disabled = false;
+    }
+    fill();
+  });
 }
 function closeBtn(s) {
   let disarm;

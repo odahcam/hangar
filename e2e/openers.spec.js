@@ -91,9 +91,10 @@ test("Resume's menu lists the other openers, shell first, with their icons, and 
   await expect(items).toHaveText(["bash · Terminal", "zsh · herdr", "bash · herdr"]);
   expect(await srcs(items.nth(0))).toEqual([png("ba"), png("te")]);
   expect(await srcs(items.nth(1)), "an app without an icon shows the shell's alone").toEqual([png("zs")]);
-  await items.nth(1).click();
+  // herdr asks where first (herdr-place.spec.js).
+  await items.nth(0).click();
   await expect(d.getByRole("menu")).toHaveCount(0);
-  await expect.poll(() => calls).toEqual([{ method: "POST", path: `/api/resume/${id}`, body: { opener: "zsh:herdr" } }]);
+  await expect.poll(() => calls).toEqual([{ method: "POST", path: `/api/resume/${id}`, body: { opener: "bash:terminal" } }]);
 });
 
 test("the menu answers the keyboard and closes on Escape or a click elsewhere", async ({ page }) => {

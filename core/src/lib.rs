@@ -334,6 +334,7 @@ impl Hangar {
             ("GET", "openers") => return Ok(self.openers_status()),
             ("PATCH", "openers") => return self.set_opener(&parse()?),
             ("POST", "restore-herdr") => return self.herdr_restore_all(),
+            ("POST", "herdr-window") => return self.herdr_window(),
             ("POST", "classify") => return Ok(self.run_now()),
             ("GET", "classifier") => return Ok(self.classifier_schedule()),
             ("PATCH", "classifier") => return self.set_classify_account(&parse()?),
@@ -352,7 +353,7 @@ impl Hangar {
             }
             _ => {}
         }
-        if !["session", "dismiss-suggestion", "resume", "close", "transfer"].contains(&action) {
+        if !["session", "dismiss-suggestion", "resume", "close", "transfer", "herdr-places"].contains(&action) {
             return Err(not_found());
         }
         if !UUID.is_match(id) {
@@ -368,6 +369,7 @@ impl Hangar {
                 Ok(json!({ "ok": true }))
             }
             ("POST", "resume") => self.resume(id, &parse()?),
+            ("GET", "herdr-places") => self.herdr_places(id),
             ("POST", "close") => self.close(id),
             ("POST", "transfer") => self.transfer(id, &parse()?),
             _ => Err(not_found()),
