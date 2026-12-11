@@ -26,13 +26,12 @@
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--sans); }
 .wrap { max-width: 1180px; margin: 0 auto; padding: 24px 16px 64px; }
-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; margin-bottom: 14px; }
-h1 { font-size: 20px; margin: 0; flex: 1; }
-#locale { font: 12px var(--sans); color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
-.counts { font: 12px var(--mono); color: var(--muted); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
+.counts { font: 12px var(--mono); color: var(--muted); flex: 1; }
 nav { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 12px; }
 nav button { font: 500 13px var(--sans); border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
 nav button[aria-pressed=true] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+nav select { font: 13px var(--sans); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin-left: 8px; max-width: 220px; text-overflow: ellipsis; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .toolbar input, .toolbar select { font: 13px var(--sans); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
 .toolbar input { flex: 1 1 220px; min-width: 0; }
@@ -121,6 +120,15 @@ details p { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 .detail.overview > .block, .detail.overview > .warn-box { margin-top: 22px; }
 .detail.overview > .block + .block { border-top: 1px solid var(--line); padding-top: 22px; }
 .detail.overview > .block > .k:first-child { margin-bottom: 6px; }
+/* Where in herdr a session opens. */
+.herdr-place { background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 64px); }
+.herdr-place::backdrop { background: rgb(0 0 0 / 0.35); }
+.herdr-place h2 { font-size: 15px; margin: 0 0 10px; }
+.herdr-place .places { display: flex; flex-direction: column; gap: 10px; }
+.herdr-place .group { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 8px; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.herdr-place legend { font-weight: 600; font-size: 13px; padding: 0 4px; }
+.herdr-place .place { font-size: 13px; cursor: pointer; }
+.herdr-place .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .warn-box { background: var(--attention-soft); color: var(--attention); border-radius: 6px; padding: 8px 10px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 textarea { width: 100%; box-sizing: border-box; font: 13px var(--sans); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; min-height: 32px; }
 .status { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -239,11 +247,9 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
 <body>
 <div class="wrap">
   <div class="remote-bar" id="remoteBanner" role="status" hidden><span class="msg"></span><button class="btn" id="remoteBack" data-i18n="showThisMachine"></button></div>
+  <!-- No app name: the window's title bar has it. -->
   <header>
-    <h1>Hangar</h1>
     <span class="counts" id="counts" data-i18n="loading"></span>
-    <select id="machine" data-i18n-label="machine" hidden></select>
-    <select id="locale" data-i18n-label="language"><option value="en">English</option><option value="pt">Português</option></select>
     <button class="btn" id="settingsBtn" data-i18n-label="settings">⚙</button>
   </header>
   <div class="tiles" id="tiles"></div>
@@ -251,6 +257,8 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
     <button data-v="pending" data-i18n="tabPending"></button>
     <button data-v="done" data-i18n="tabDone"></button>
     <button data-v="insights" data-i18n="tabInsights"></button>
+    <!-- The machine whose sessions are listed: it scopes the tabs, not Settings, so it sits beside them. -->
+    <select id="machine" data-i18n-label="machine" hidden></select>
   </nav>
   <div id="insights" hidden></div>
   <div id="settings" hidden></div>
@@ -281,15 +289,15 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
 for (const e of document.querySelectorAll("[data-i18n]")) e.textContent = t(e.dataset.i18n);
 for (const e of document.querySelectorAll("[data-i18n-placeholder]")) e.placeholder = t(e.dataset.i18nPlaceholder);
 for (const e of document.querySelectorAll("[data-i18n-label]")) e.setAttribute("aria-label", t(e.dataset.i18nLabel));
-document.querySelector("#locale").value = LOCALE;
-document.querySelector("#locale").onchange = (e) => setLocale(e.target.value);
 const $ = (s) => document.querySelector(s);
 let items = [], accounts = [], classifier = null, view = "pending", dragId = null;
 // Accounts are only shown once there is more than one to tell apart.
 const shown = () => accounts.filter((a) => !a.hidden);
 const multi = () => shown().length > 1;
 const accountOf = (dir) => accounts.find((a) => a.dir === dir);
-try { const v = location.hash.slice(1) || localStorage.getItem("view"); if (["done", "insights", "settings"].includes(v)) view = v; } catch {}
+try { const v = location.hash.slice(1) || sessionStorage.getItem("reopen") || localStorage.getItem("view"); if (["done", "insights", "settings"].includes(v)) view = v; } catch {}
+// Settings reopen once after the reload a language change makes, not on every start.
+try { sessionStorage.removeItem("reopen"); } catch {}
 let sortRev = false;
 try {
   const v = localStorage.getItem("sort"); if ([...$("#sort").options].some((o) => o.value === v)) $("#sort").value = v;
@@ -306,6 +314,7 @@ let lastTab = view === "settings" ? "pending" : view;
 function showView(v) {
   if (v !== "settings") { lastTab = v; try { localStorage.setItem("view", v); } catch {} }
   view = v;
+  if (v === "settings") loadOwn();
   closeMenus(false);
   render();
 }
@@ -314,22 +323,56 @@ function showView(v) {
 // through the relay. Only what that machine lets a paired device do goes there (see core/src/remote.rs); everything
 // else, settings included, stays on this machine.
 let cloud = null, remote = null, machine = "", machineNames = {};
-// herdr terminals that lost their Claude session to a restart (GET /api/herdr), this machine's only. Asked for apart
-// from the list: it asks hc about every terminal, and the list doesn't wait for that.
+// herdr terminals that lost their Claude session to a restart (GET /api/herdr), of the machine shown: another
+// machine's Hangar restores its own (docs/decisions.md). Asked for apart from the list: it asks hc about every
+// terminal, and the list doesn't wait for that. An answer for a machine no longer shown is dropped.
 let herdr = null;
 function loadHerdr() {
+  const from = machine;
   return api("GET", "/api/herdr").then((h) => {
+    if (from !== machine) return;
     herdr = h;
     renderRestore();
     if (view === "settings" && !document.activeElement?.matches("#herdrPath")) render();
   }, () => {});
 }
 // Where Resume opens a session (GET /api/openers): shell × terminal app pairs, their names and icons, the default.
-// This machine's only, asked for after the list (reading icons takes the system a moment the first time).
+// The machine shown's, asked for after the list (reading icons takes the system a moment the first time).
 let openers = null;
 function loadOpeners() {
-  return api("GET", "/api/openers").then((o) => { openers = o; render(); }, () => {});
+  const from = machine;
+  return api("GET", "/api/openers").then((o) => { if (from === machine) { openers = checkedOpeners(o); render(); } }, () => {});
 }
+// Another machine's answer can say anything: an icon is a data: image or none, and an opener whose shell or app
+// isn't named is left out.
+function checkedOpeners(o) {
+  const named = (m) => Object.fromEntries(Object.entries(m && typeof m === "object" ? m : {}).map(([k, v]) =>
+    [k, { name: String(v?.name ?? k), icon: typeof v?.icon === "string" && v.icon.startsWith("data:image/") ? v.icon : "" }]));
+  const shells = named(o?.shells), apps = named(o?.apps);
+  const list = (Array.isArray(o?.openers) ? o.openers : []).filter((x) => shells[x?.shell] && apps[x?.app] && typeof x.id === "string");
+  return { ...o, shells, apps, openers: list };
+}
+// Settings are this machine's, the same whichever machine is shown (docs/decisions.md): they read and save here. With
+// another machine shown, they show a copy of this machine's state of their own (`own`), loaded when Settings opens and
+// after each load.
+let own = null;
+const here = () => machine ? own : { items, accounts, classifier, openers, herdr };
+async function loadOwn() {
+  const from = machine;
+  if (!from) return;
+  const get = (path) => apiLocal("GET", path);
+  let got;
+  try { got = await Promise.all(["/api/sessions", "/api/accounts", "/api/classifier", "/api/openers", "/api/herdr"].map(get)); } catch (e) {
+    if (from === machine && !own) toastError(failed(e));
+    return;
+  }
+  if (from !== machine) return;
+  const [i, a, c, o, h] = got;
+  own = { items: i, accounts: a, classifier: c, openers: o, herdr: h };
+  if (view === "settings" && !document.activeElement?.matches("input[type=text]")) render();
+}
+// What a change in Settings reloads: this machine's state, wherever it's kept.
+const reloadSettings = () => machine ? loadOwn() : Promise.all([loadHerdr(), loadOpeners(), apiLocal("GET", "/api/accounts").then((a) => { accounts = a; })]);
 const menuOpen = () => !!document.querySelector(".menu");
 const openerOf = (id) => openers?.openers.find((o) => o.id === id);
 // "PowerShell · Windows Terminal": the shell first, it matters more.
@@ -375,7 +418,7 @@ function closeMenus(rerender = true) {
 }
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu, .more, .picker")) closeMenus(); });
 function renderRestore() {
-  const b = $("#restoreHerdr"), lost = machine ? 0 : herdr?.restorable?.length || 0;
+  const b = $("#restoreHerdr"), lost = herdr?.restorable?.length || 0;
   b.hidden = !lost || view === "insights" || view === "settings";
   if (lost && !b.disabled) b.textContent = t("restoreHerdr", { n: lost });
 }
@@ -388,7 +431,7 @@ let loadError = null;
 try { machine = localStorage.getItem("machine") || ""; } catch {}
 // The other machines' names are remembered, so a list that comes (or fails) before they answer still names its machine.
 try { machineNames = JSON.parse(localStorage.getItem("machineNames")) || {}; } catch {}
-const REMOTE_OK = /^(GET \/api\/(sessions|accounts|machine)$|PATCH \/api\/session\/|POST \/api\/(order$|resume\/|close\/|dismiss-suggestion\/))/;
+const REMOTE_OK = /^(GET \/api\/(sessions|accounts|machine|openers|herdr)$|GET \/api\/herdr-places\/|PATCH \/api\/session\/|POST \/api\/(order$|restore-herdr$|herdr-window$|resume\/|close\/|dismiss-suggestion\/))/;
 // With another machine shown, anything outside that list is refused here rather than run on this machine: the
 // screen shows the other machine, and the same ~/.claude path exists on both.
 async function api(method, path, body) {
@@ -553,9 +596,8 @@ function render() {
   $("#settingsBtn").setAttribute("aria-pressed", set);
   if (ins || set) $("#empty").hidden = true;
   if (ins) return loadInsights();
-  // Settings are this machine's: with another one shown, its accounts aren't listed here as if they could be edited.
-  const local = machine ? [panel(t("pAccounts"), "", [el("div", { class: "meta", text: t("settingsLocalOnly", { name: machineName(machine) }) }),
-    el("div", {}, [btn(t("showThisMachine"), "", showThisMachine)])])] : [accountsPanel(), openersSettings(), classifierSettings(), herdrSettings()];
+  // Settings are this machine's whichever machine is shown (see `own`).
+  const local = here() ? [accountsPanel(), openersSettings(), classifierSettings(), herdrSettings(), languageSettings()] : [el("div", { class: "meta", text: t("loading") })];
   if (set) return $("#settings").replaceChildren(...[el("div", {}, [btn(t("back"), "", settingsBack)]), ...local, cloudPanel(), remotePanel()].filter(Boolean));
   const qs = $("#q").value.toLowerCase(), p = $("#proj").value, liveOnly = $("#liveOnly").checked, suggestedOnly = $("#suggestedOnly").checked;
   const acct = multi() ? $("#acct").value : "";
@@ -650,17 +692,25 @@ function resumeBtn(s) {
   const b = resumeBtnOf(s);
   return b.classList.contains("splitbtn") ? b : settlingBtn(b, s, true);
 }
+// Another machine's session opens there, through its Hangar, with its openers (docs/decisions.md).
 function resumeBtnOf(s) {
-  if (machine) {
-    const name = machineName(machine);
-    return btn(t(s.live ? "goToTabOn" : "resumeOn", { name }), "primary",
-      () => settle(s, t("openingOn", { name }), () => api("POST", `/api/resume/${s.id}`), true, t("openedOn", { name })));
-  }
-  const resume = (opener) => settle(s, t("opening"), () => api("POST", `/api/resume/${s.id}`, opener ? { opener } : undefined), true);
+  const name = machine && machineName(machine);
+  const open = (opener, place) => settle(s, name ? t("openingOn", { name }) : t("opening"),
+    () => api("POST", `/api/resume/${s.id}`, opener || place !== undefined ? { opener: opener || null, herdr: place } : undefined), true, name ? t("openedOn", { name }) : undefined);
+  // In herdr the person says where, every time (docs/decisions.md); not for a session going back into the herdr
+  // terminal that lost it, which Resume with the default restores in place.
+  const resume = async (opener) => {
+    const inHerdr = !s.live && openerOf(opener || openers?.default)?.app === "herdr";
+    const inPlace = !opener && herdr?.restorable?.some((r) => r.session === s.id);
+    if (!inHerdr || inPlace) return open(opener);
+    const place = await herdrPlace(s);
+    if (place !== undefined) open(opener, place);
+  };
+  const label = name ? t(s.live ? "goToTabOn" : "resumeOn", { name }) : t(s.live ? "goToTab" : "resume");
   const def = !s.live && openerOf(openers?.default);
-  if (!def) return btn(s.live ? t("goToTab") : t("resume"), "primary", () => resume());
+  if (!def) return btn(label, "primary", () => resume());
   // Split: the default opener (its icons, its name on hover), and the others in a menu.
-  const main = el("button", { class: "btn primary", id: "resumeBtn", title: openerName(def) }, [...openerIcons(def), t("resume")]);
+  const main = el("button", { class: "btn primary", id: "resumeBtn", title: openerName(def) }, [...openerIcons(def), label]);
   main.onclick = () => resume();
   const more = el("button", { class: "btn primary more", id: "resumeMore", "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": t("resumeWith") });
   more.onclick = (e) => {
@@ -672,6 +722,66 @@ function resumeBtnOf(s) {
   // While it settles, the main half says so and both wait.
   if (settling.get(s.id)) { more.disabled = true; settlingBtn(main, s, true); }
   return split;
+}
+// Where in herdr session `s` opens, asked in a dialog: a space's new tab, beside one of its tabs, a new space, or in
+// the background (herdr-core, no window). With herdr's window closed it can be opened from here to choose. Resolves
+// the place (Place in core/src/herdr.rs), or undefined when cancelled.
+function herdrPlace(s) {
+  return new Promise((resolve) => {
+    const from = machine;
+    const dlg = el("dialog", { class: "herdr-place", "aria-labelledby": "herdrPlaceTitle" });
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; dlg.close(); dlg.remove(); resolve(v); };
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); finish(undefined); });
+    const body = el("div", { class: "places" }, [el("div", { class: "meta", text: t("loading") })]);
+    const ok = el("button", { class: "btn primary", type: "submit", text: t("herdrOpen"), disabled: "" });
+    const cancel = el("button", { class: "btn", type: "button", text: t("cancel") });
+    cancel.onclick = () => finish(undefined);
+    const form = el("form", {}, [el("h2", { id: "herdrPlaceTitle", text: t("herdrWhere") }), body, el("div", { class: "actions" }, [cancel, ok])]);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const v = form.querySelector("input[name=place]:checked")?.value;
+      if (v) finish(JSON.parse(v));
+    };
+    dlg.append(form);
+    document.body.append(dlg);
+    dlg.showModal();
+    const choice = (value, label, checked) => {
+      const r = el("input", { type: "radio", name: "place", value: JSON.stringify(value) });
+      r.checked = checked;
+      return el("label", { class: "place" }, [r, " " + label]);
+    };
+    const background = (checked) => el("div", { class: "group" }, [choice("background", t("herdrBackground"), checked)]);
+    async function fill() {
+      let p;
+      try { p = await api("GET", `/api/herdr-places/${s.id}`); } catch (e) {
+        if (!done) body.replaceChildren(el("div", { class: "warn", text: failed(e) }), background(true));
+        ok.disabled = false;
+        return;
+      }
+      // Another machine picked meanwhile: this one's places don't go on asking.
+      if (done || from !== machine) return finish(undefined);
+      // No window app there: only herdr-core can take it.
+      if (!p.app) return finish("background");
+      if (!p.window) {
+        const opener = el("button", { class: "btn", type: "button", text: t("herdrOpenWindow") });
+        opener.onclick = async () => {
+          opener.disabled = true; opener.setAttribute("aria-busy", "true");
+          try { await api("POST", "/api/herdr-window"); } catch (e) { toastError(failed(e)); opener.disabled = false; opener.removeAttribute("aria-busy"); return; }
+          fill();
+        };
+        body.replaceChildren(el("div", { class: "meta", text: t("herdrClosed") }), el("div", {}, [opener]), background(true));
+      } else {
+        const pick = p.suggested ?? null;
+        body.replaceChildren(...p.spaces.map((sp) => el("fieldset", { class: "group" }, [el("legend", { text: sp.name || sp.id }),
+          choice({ space: sp.id }, t("herdrNewTab"), sp.id === pick),
+          ...sp.tabs.map((tb) => choice({ tab: tb.id }, t("herdrBeside", { tab: tb.name || tb.id }), false))])),
+          el("div", { class: "group" }, [choice({ space: null }, t("herdrNewSpace"), pick === null)]), background(false));
+      }
+      ok.disabled = false;
+    }
+    fill();
+  });
 }
 function closeBtn(s) {
   let disarm;
@@ -1041,11 +1151,12 @@ async function loadTiles() {
 // One row per Claude Code config folder. Name and color are the user's; a folder Hangar found on its own can be
 // hidden, one added by hand removed.
 function accountsPanel() {
+  const { items, accounts, herdr } = here();
   const stats = (dir) => {
     const mine = items.filter((s) => s.account === dir);
     return { sessions: mine.length, pending: mine.filter((s) => s.status !== "done").length, live: mine.filter((s) => s.live).length };
   };
-  const save = (a, patch) => mutate(() => Object.assign(a, patch), () => api("PATCH", "/api/account", { dir: a.dir, ...patch }), { rerender: false });
+  const save = (a, patch) => mutate(() => Object.assign(a, patch), () => apiLocal("PATCH", "/api/account", { dir: a.dir, ...patch }), { rerender: false });
   const rows = accounts.map((a) => {
     const name = el("input", { type: "text", value: a.name, "aria-label": t("accountName") });
     name.onchange = () => save(a, { name: name.value });
@@ -1057,7 +1168,7 @@ function accountsPanel() {
       const v = keep.value.trim() === "" ? null : Math.floor(Number(keep.value));
       if (v !== null && !(v >= 1)) { keep.value = a.cleanupSet ? a.cleanupDays : ""; return toastError(t("failed", { msg: t("err_cleanup_days") })); }
       mutate(() => Object.assign(a, { cleanupDays: v ?? 30, cleanupSet: v !== null }),
-        () => api("PATCH", "/api/account", { dir: a.dir, cleanupDays: v }), { rerender: false });
+        () => apiLocal("PATCH", "/api/account", { dir: a.dir, cleanupDays: v }), { rerender: false });
     };
     // The SessionStart hook notes sessions on herdr terminals: offered with the herdr integration on.
     let hook = null;
@@ -1065,11 +1176,11 @@ function accountsPanel() {
       const box = el("input", { type: "checkbox", "aria-label": t("acctHook") });
       box.checked = a.sessionStartHook;
       box.onchange = () => mutate(() => Object.assign(a, { sessionStartHook: box.checked }),
-        () => api("PATCH", "/api/account", { dir: a.dir, sessionStartHook: box.checked }), { rerender: false });
+        () => apiLocal("PATCH", "/api/account", { dir: a.dir, sessionStartHook: box.checked }), { rerender: false });
       hook = el("label", { class: "keep hook" }, [box, " " + t("acctHook")]);
     }
-    const toggle = a.hidden ? actBtn(t("show"), "", () => api("PATCH", "/api/account", { dir: a.dir, hidden: false }))
-      : actBtn(a.added ? t("remove") : t("hide"), "", () => api("DELETE", "/api/account", { dir: a.dir }));
+    const toggle = a.hidden ? actBtn(t("show"), "", () => apiLocal("PATCH", "/api/account", { dir: a.dir, hidden: false }))
+      : actBtn(a.added ? t("remove") : t("hide"), "", () => apiLocal("DELETE", "/api/account", { dir: a.dir }));
     return el("div", { class: "a" + (a.hidden ? " off" : "") }, [color, name,
       el("div", {}, [el("div", { class: "dir", text: a.dir }), el("div", { class: "meta", text: a.hidden ? t("hiddenL") : t("acctCounts", stats(a.dir)) }),
         el("label", { class: "keep" }, [t("keepFor") + " ", keep, " " + t("keepUnit")]), hook]), toggle]);
@@ -1077,7 +1188,7 @@ function accountsPanel() {
   const input = el("input", { type: "text", placeholder: t("addFolderPlaceholder"), "aria-label": t("addFolder") });
   const submit = el("button", { class: "btn", type: "submit", text: t("addFolder") });
   const form = el("form", {}, [input, submit]);
-  form.onsubmit = (e) => { e.preventDefault(); act(() => api("POST", "/api/accounts", { dir: input.value }), t("folderAdded"), submit); };
+  form.onsubmit = (e) => { e.preventDefault(); act(() => apiLocal("POST", "/api/accounts", { dir: input.value }), t("folderAdded"), submit); };
   return panel(t("pAccounts"), t("pAccountsSub"), [el("div", { class: "accts" }, [...rows, form])]);
 }
 
@@ -1099,11 +1210,12 @@ function classifierPanel(c) {
 
 // Settings: which account's login done detection uses. Each session's own is the default; one account can be chosen.
 function classifierSettings() {
+  const { classifier, accounts } = here();
   if (!classifier) return null;
   const sel = el("select", { "aria-label": t("classifierAccount") }, [el("option", { value: "own", text: t("ownAccount") }),
-    ...shown().map((a) => el("option", { value: a.dir, text: a.name }))]);
+    ...accounts.filter((a) => !a.hidden).map((a) => el("option", { value: a.dir, text: a.name }))]);
   sel.value = classifier.account;
-  sel.onchange = () => mutate(() => { classifier.account = sel.value; }, () => api("PATCH", "/api/classifier", { account: sel.value }), { rerender: false });
+  sel.onchange = () => mutate(() => { classifier.account = sel.value; }, () => apiLocal("PATCH", "/api/classifier", { account: sel.value }), { rerender: false });
   return panel(t("pClassifier"), t("pClassifierSettingsSub"), [
     el("label", { class: "transfer" }, [t("classifierAccount") + " ", sel]),
     classifier.error ? el("div", { class: "warn", text: failed(new Error(classifier.error)) }) : null,
@@ -1114,9 +1226,10 @@ function classifierSettings() {
 // Two fields: the shell and the terminal, each the system's or one set here, with its icon. The shells listed are the
 // ones the chosen terminal takes.
 function openersSettings() {
+  const { openers } = here();
   if (!openers?.openers.length) return null;
   const [sysShell, sysApp] = (openers.system || ":").split(":");
-  const def = openerOf(openers.default);
+  const def = openers.openers.find((o) => o.id === openers.default);
   const field = (kind, label, ids, sys, current) => {
     const names = kind === "shell" ? openers.shells : openers.apps;
     const choice = (id) => {
@@ -1130,7 +1243,7 @@ function openersSettings() {
       e.stopPropagation();
       if (picker.getAttribute("aria-expanded") === "true") return closeMenus();
       openMenu(picker, [{ id: "", kids: choice("") }, ...ids.map((id) => ({ id, kids: choice(id) }))],
-        (id) => act(() => api("PATCH", "/api/openers", { [kind]: id }).then(loadOpeners), null, picker), value);
+        (id) => act(() => apiLocal("PATCH", "/api/openers", { [kind]: id }).then(reloadSettings), null, picker), value);
     };
     return el("div", { class: "pickwrap" }, [el("span", { text: label }), el("div", { class: "pickanchor" }, [picker])]);
   };
@@ -1145,12 +1258,20 @@ function openersSettings() {
   ]);
 }
 
+// The UI's language, in Settings: an app, not a website with a picker on top.
+function languageSettings() {
+  const sel = el("select", { id: "locale", "aria-label": t("language") }, [el("option", { value: "en", text: "English" }), el("option", { value: "pt", text: "Português" })]);
+  sel.value = LOCALE;
+  sel.onchange = () => { try { sessionStorage.setItem("reopen", "settings"); } catch {} setLocale(sel.value); };
+  return panel(t("language"), "", [el("label", { class: "transfer" }, [t("language") + " ", sel])]);
+}
+
 // herdr: the integration on or off, restoring on its own or only when asked, and the hc to call.
 function herdrSettings() {
+  const { herdr } = here();
   if (!herdr) return null;
   // herdr on or off adds or takes away its openers and the accounts' SessionStart hooks (off removes them).
-  const save = (patch, control) => act(() => api("PATCH", "/api/herdr", patch).then(() => Promise.all([loadHerdr(), loadOpeners(),
-    api("GET", "/api/accounts").then((a) => { accounts = a; })])), null, control);
+  const save = (patch, control) => act(() => apiLocal("PATCH", "/api/herdr", patch).then(reloadSettings), null, control);
   const on = el("input", { type: "checkbox", id: "herdrOn" });
   on.checked = herdr.enabled;
   on.onchange = () => save({ enabled: on.checked }, on);
@@ -1220,7 +1341,7 @@ function cloudPanel() {
     return panel(t("pCloud"), t("pCloudSub"), kids);
   }
   kids.push(el("div", { class: "meta" }, [el("span", { text: c.link.state === "online" ? t("cloudOnline") : c.link.state === "retrying" ? t("cloudRetrying") : t("cloudConnecting") }),
-    el("span", { text: t("thisDevice", { id: short(c.device) }) })]));
+    el("span", { text: t("thisDevice", { id: short(c.device) }) }), c.account ? el("span", { text: t("pCloudAccount", { id: short(c.account) }) }) : null]));
   const codeForm = (label) => {
     const input = el("input", { type: "text", maxlength: 9, placeholder: "ABC-123", "aria-label": t("pairCode"), autocomplete: "off" });
     const submit = el("button", { class: "btn", type: "submit", text: label });
@@ -1238,7 +1359,8 @@ function cloudPanel() {
     // Who the last code let in, with a way back: someone else may have read the code first.
     if (c.joined) kids.push(el("div", { class: "warn-box" }, [el("span", { text: t("joinedNow", { id: short(c.joined) }) }),
       el("div", {}, [actBtn(t("undo"), "danger", () => apiLocal("POST", "/api/cloud/remove", { device: c.joined }))])]));
-    kids.push(el("div", {}, [actBtn(t("addMachine"), "", () => apiLocal("POST", "/api/cloud/offer"))]));
+    // A machine joins the account, not the machine whose code it types: that one only vouches for it.
+    kids.push(el("div", {}, [actBtn(t("addMachine"), "", () => apiLocal("POST", "/api/cloud/offer"))]), el("div", { class: "meta", text: t("addMachineHint") }));
   } else if (trust === "not_paired") {
     kids.push(el("div", { class: "meta", text: c.joining ? t("pairing") : t("notPaired") }), codeForm(t("pair")));
     if (c.joinRefused) kids.push(el("div", { class: "warn", text: t("pairRefused") }));
@@ -1249,7 +1371,7 @@ function cloudPanel() {
       el("div", {}, [signIn(t("recover"), "danger", "/api/cloud/recover")]));
   }
   kids.push(el("div", {}, [actBtn(t("signOut"), "", () => apiLocal("POST", "/api/cloud/logout"))]));
-  return panel(t("pCloud"), c.account ? t("pCloudAccount", { id: short(c.account) }) : t("pCloudSub"), kids);
+  return panel(t("pCloud"), t("pCloudSub"), kids);
 }
 
 // Whether the account's other machines may control this one, and what they did.
@@ -1374,7 +1496,8 @@ async function load() {
   if (machine !== was) return load();
   [items, accounts, classifier] = got;
   // After the list's own calls, not beside them: the browser's six connections to the server are theirs first.
-  if (!machine) { loadHerdr(); loadOpeners(); }
+  loadHerdr(); loadOpeners();
+  if (machine && view === "settings") loadOwn();
   // A color goes into style, and another machine's accounts can say anything: one that isn't a plain hex color
   // takes the palette's (the same as core/src/accounts.rs).
   accounts.forEach((a, i) => { if (!/^#[0-9a-f]{6}$/i.test(a.color)) a.color = PALETTE[i % PALETTE.length]; });
@@ -1401,6 +1524,10 @@ function switchMachine(next) {
   try { machine ? localStorage.setItem("machine", machine) : localStorage.removeItem("machine"); } catch {}
   selectedId = null;
   items = [];
+  // The machine shown's openers and herdr terminals: none until it answers.
+  openers = herdr = own = null;
+  if (view === "settings") loadOwn();
+  renderRestore();
   loaded = false;
   loadError = null;
   if (machine && view === "insights") return showView("pending"), load();
