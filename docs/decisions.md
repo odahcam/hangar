@@ -1,0 +1,15 @@
+# Decisions
+
+## Machines and herdr
+
+- Every machine runs its own Hangar (lightfury, hamburguer, gl-lb). Each Hangar notes and restores the herdr terminals of its own machine only; another machine's terminals (`machine/t7` in hc) are left to that machine's Hangar.
+- Hangar never opens a session of another machine through herdr. Acting on another machine goes through remote control: the Cloudflare relay to that machine's Hangar, which acts there.
+- Settings' Terminal description names every terminal app Hangar knows (Terminal, iTerm2, Ghostty, WezTerm, Windows Terminal, herdr) on any OS.
+- Remote (PR 5): with another machine picked, Resume's menu lists that machine's terminals and shells and Resume opens with its default; the "Restore in herdr" button shows and restores that machine's recovered terminals. The relay allows reading the openers and the herdr status, resuming with an opener and restoring; Settings (openers, herdr, accounts) stay out of the relay.
+- With another machine picked, Settings show exactly what they show normally: this machine's settings, read and saved on this machine, with no change for the machine picked.
+- Adding a machine adds it to the odahcam account, not to the machine whose code it types: it then reaches all the account's machines. The button says "Add a machine to the account", with a line under it saying the code is typed on the new machine, and the "Your machines" card's subtitle says what the card's machines are.
+- Hangar is an app, not a website: no "Hangar" title on top (the window's title bar has the name), and the language is picked in Settings, not on top.
+- The machine switch isn't on top: it doesn't change Settings and isn't app-wide, as the header suggests. It sits beside the Pending, Done and Insights tabs.
+- Resume in herdr asks where, every time: a space's new tab, beside one of its tabs (a new pane), a new space, or in the background (herdr-core, no window, shows when herdr opens). The space the session last ran in is suggested. With herdr's window closed the dialog offers the background or opening the window to choose. A session going back into the herdr terminal that lost it doesn't ask. It works the same for another machine's herdr, through the relay.
+- Restoring herdr sessions when Hangar opens and the "Restore in herdr" button are one feature, not necessarily one piece of code: a preference turns on restoring at open, otherwise the person clicks the button. The button always shows what is happening; while sessions are being restored at open it doesn't offer to restore them. (To do after this round of changes.)
+- The restore button goes inside an info card (the warning card's format, in the project's primary color for the border and the button) with text saying what it restores, not alone on the line under "Check for done now". (To do after this round of changes.)

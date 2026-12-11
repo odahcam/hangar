@@ -203,8 +203,9 @@ impl Hangar {
         json!({ "closed": idle.len() })
     }
 
-    /// POST /api/resume/<id> { opener? }: a running session's terminal brought forward; else the session opened, with
-    /// the opener asked for (open.rs), or back in the herdr terminal that lost it, or with the default opener.
+    /// POST /api/resume/<id> { opener?, herdr? }: a running session's terminal brought forward; else the session opened,
+    /// with the opener asked for (open.rs), or back in the herdr terminal that lost it, or with the default opener; in
+    /// herdr, where `herdr` says (herdr::Place).
     pub(crate) fn resume(&self, id: &str, body: &Value) -> ApiResult {
         db::get_t(&self.db(), id)?.ok_or_else(|| ApiError(404, "unknown_session".into()))?;
         let opener = match &body["opener"] {
@@ -212,6 +213,7 @@ impl Hangar {
             Value::String(s) => Some(s.as_str()),
             _ => return Err(ApiError(400, "opener".into())),
         };
+        let place = crate::herdr::Place::parse(&body["herdr"])?;
         let live = self.live_sessions().remove(id);
         if let Some(tty) = live.as_ref().and_then(|l| l.tty.as_ref()) {
             if self.platform.focus(tty) {
@@ -242,7 +244,7 @@ impl Hangar {
             }
         }
         let (cwd, argv) = self.resume_line(id)?;
-        self.open_with(opener, id, &cwd, &argv)?;
+        self.open_with(opener, id, &cwd, &argv, place.as_ref())?;
         Ok(json!({ "opened": true }))
     }
 

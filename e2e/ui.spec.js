@@ -236,8 +236,19 @@ test("Close needs a second click to confirm, then stops the open session", async
   await expect(row.locator(".live")).toHaveCount(0);
 });
 
-test("switching to Portuguese translates the page and is remembered", async () => {
-  await page.locator("#locale").selectOption("pt");
+// An app, not a website: no name on top (the title bar has it), and the language is picked in Settings.
+test("the top has no app name and no language picker", async () => {
+  await expect(page.locator("header")).not.toContainText("Hangar");
+  await expect(page.locator("h1")).toHaveCount(0);
+  await expect(page.locator("#locale")).toHaveCount(0);
+});
+
+test("switching to Portuguese in Settings translates the page, stays in Settings and is remembered", async () => {
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("combobox", { name: "Language" }).selectOption("pt");
+  await expect(page.locator("#settings .panel > h2").first()).toContainText("Contas");
+  await expect(page.getByRole("combobox", { name: "Idioma" })).toHaveValue("pt");
+  await page.getByRole("button", { name: "← Voltar" }).click();
   await expect(page.locator("#tabs button").first()).toHaveText("Pendentes");
   await page.reload();
   await expect(page.locator("#tabs button").first()).toHaveText("Pendentes");

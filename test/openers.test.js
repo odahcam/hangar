@@ -288,6 +288,96 @@ test("without herdr-app, herdr's opener starts a kept terminal of hc's own", { s
   assert.ok(c.args.some((a) => a.includes(s.id)));
 });
 
+// --- where in herdr, chosen by the person (docs/decisions.md)
+// Two local spaces with tabs of their own, and another machine's.
+function places() {
+  const f = path.join(w.root, "spaces.json");
+  const tab = (id, name, terminal, active = false) => ({ id, name, active, settled: false, terminals: [{ terminal }] });
+  fs.writeFileSync(f, JSON.stringify({ spaces: [
+    { id: "spW", name: "box", machine: "box", active: true, tabs: [tab("tbW", "1", "box/t1", true)] },
+    { id: "spA", name: "api", machine: null, active: true, tabs: [tab("tbA1", "1", "t7", true), tab("tbA2", "logs", "t8")] },
+    { id: "spB", name: "web", machine: null, active: false, tabs: [tab("tbB1", "1", "t9", true)] },
+  ] }));
+  fs.writeFileSync(hcFile(), "[]");
+  return { HANGAR_HERDR_APP: path.join(BIN, "herdr-app.js"), FAKE_HERDR_SPACES: f, FAKE_HERDR_CLOSED: path.join(w.root, "herdr-closed") };
+}
+const closeWindow = () => fs.writeFileSync(path.join(w.root, "herdr-closed"), "");
+const resumeIn = (s, herdr) => srv.api("POST", `/api/resume/${s.id}`, { opener: `${shellOf()}:herdr`, herdr });
+const dos = () => calls(w, "herdr-app").filter((c) => c.args[0] === "do").map((c) => c.args.slice(0, 4));
+
+test("herdr's places list this machine's spaces and their tabs, with one suggested", { skip: !DARWIN && !WIN32 }, async () => {
+  const s = addSession(w, { cwd: work("api"), turns: [{ user: "a" }] });
+  srv = await withHc(places());
+  const r = await srv.api("GET", `/api/herdr-places/${s.id}`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json, { app: true, window: true, suggested: "spA", spaces: [
+    { id: "spA", name: "api", active: true, tabs: [{ id: "tbA1", name: "1", active: true }, { id: "tbA2", name: "logs", active: false }] },
+    { id: "spB", name: "web", active: false, tabs: [{ id: "tbB1", name: "1", active: true }] },
+  ] });
+  assert.equal((await srv.api("GET", "/api/herdr-places/not-an-id")).status, 400);
+});
+
+test("with herdr's window closed, the places say so; without herdr-app there is none to open", { skip: !DARWIN && !WIN32 }, async () => {
+  const s = addSession(w, { cwd: work("api"), turns: [{ user: "a" }] });
+  srv = await withHc(places());
+  closeWindow();
+  assert.deepEqual((await srv.api("GET", `/api/herdr-places/${s.id}`)).json, { app: true, window: false, spaces: [] });
+  await srv.stop();
+  srv = await withHc({ HANGAR_HERDR_APP: path.join(w.root, "no-herdr-app") });
+  assert.deepEqual((await srv.api("GET", `/api/herdr-places/${s.id}`)).json, { app: false, window: false, spaces: [] });
+});
+
+test("herdr's window opens when asked, and answers once it's up", { skip: !DARWIN && !WIN32 }, async () => {
+  srv = await withHc(places());
+  closeWindow();
+  assert.deepEqual((await srv.api("POST", "/api/herdr-window")).json, { window: true });
+  assert.ok(calls(w, "herdr-app").some((c) => c.args.length === 0), "herdr-app started with no arguments");
+  assert.ok(!fs.existsSync(path.join(w.root, "herdr-closed")));
+});
+
+test("Resume in herdr goes where the person chose: a space's new tab, a pane beside a tab, a new space", { skip: !DARWIN && !WIN32 }, async () => {
+  const s = addSession(w, { cwd: work("api"), turns: [{ user: "a" }] });
+  srv = await withHc(places());
+  assert.deepEqual((await resumeIn(s, { space: "spB" })).json, { opened: true });
+  assert.deepEqual(dos().at(-1), ["do", "tab.new", "--space", "spB"]);
+  assert.deepEqual((await resumeIn(s, { tab: "tbA2" })).json, { opened: true });
+  const [select, open] = calls(w, "herdr-app").filter((c) => c.args[0] === "do").slice(-2).map((c) => c.args);
+  assert.deepEqual(select, ["do", "tab.select", "--id", "tbA2"]);
+  assert.deepEqual(open.slice(0, 7), ["do", "terminal.open", "--place", "right", "--folder", s.cwd, "--argv"]);
+  assert.ok(JSON.parse(open[7]).some((a) => a.includes(s.id)), open[7]);
+  assert.deepEqual((await resumeIn(s, { space: null })).json, { opened: true });
+  assert.deepEqual(dos().at(-1), ["do", "space.new", "--machine", ""]);
+});
+
+test("Resume in herdr's background starts a kept terminal of hc's own, the window open or not", { skip: !DARWIN && !WIN32 }, async () => {
+  const s = addSession(w, { cwd: work("api"), turns: [{ user: "a" }] });
+  srv = await withHc(places());
+  assert.deepEqual((await resumeIn(s, "background")).json, { opened: true });
+  assert.deepEqual(dos(), []);
+  const c = calls(w, "hc").find((c) => c.args[0] === "run");
+  assert.deepEqual(c.args.slice(0, 7), ["run", "--bg", "--keep", "--no-parent", "--cwd", s.cwd, "--"]);
+});
+
+test("a place gone meanwhile, or the window closed meanwhile, is said, not opened elsewhere", { skip: !DARWIN && !WIN32 }, async () => {
+  const s = addSession(w, { cwd: work("api"), turns: [{ user: "a" }] });
+  srv = await withHc(places());
+  assert.deepEqual(await resumeIn(s, { space: "spGone" }).then((r) => [r.status, r.json]), [409, { error: "herdr_place_gone" }]);
+  assert.deepEqual(await resumeIn(s, { tab: "tbW" }).then((r) => [r.status, r.json]), [409, { error: "herdr_place_gone" }], "another machine's tab");
+  closeWindow();
+  assert.deepEqual(await resumeIn(s, { space: "spA" }).then((r) => [r.status, r.json]), [409, { error: "herdr_window" }]);
+  assert.ok(!calls(w, "hc").some((c) => c.args[0] === "run"));
+  assert.equal((await resumeIn(s, { tab: 7 })).status, 400);
+  assert.equal((await resumeIn(s, "elsewhere")).status, 400);
+});
+
+test("with herdr's window closed and no place asked, Resume in herdr starts in hc instead of failing", { skip: !DARWIN && !WIN32 }, async () => {
+  const s = addSession(w, { cwd: work("api"), turns: [{ user: "a" }] });
+  srv = await withHc(places());
+  closeWindow();
+  assert.deepEqual((await resume(s, `${shellOf()}:herdr`)).json, { opened: true });
+  assert.ok(calls(w, "hc").some((c) => c.args[0] === "run"));
+});
+
 test("with the herdr integration off, herdr isn't an opener", { skip: !DARWIN && !WIN32 }, async () => {
   srv = await withHc();
   await srv.api("PATCH", "/api/herdr", { enabled: false });

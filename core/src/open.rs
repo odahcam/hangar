@@ -1,6 +1,7 @@
 // Where a session opens: a shell in a terminal app ("PowerShell · Windows Terminal"), picked on Resume's menu, else the
 // one set in Settings, else the system's. The shell runs the resume helper in the session's folder and stays once
 // claude exits. Each shell and app comes with its icon, read from the system once.
+use crate::herdr::Place;
 use crate::{db, proc, ApiError, ApiResult, Hangar};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -347,8 +348,8 @@ impl Hangar {
         Ok(json!({ "ok": true }))
     }
 
-    /// Opens session `session` (`argv` in `cwd`) with opener `id` (None: the default).
-    pub(crate) fn open_with(&self, id: Option<&str>, session: &str, cwd: &str, argv: &[String]) -> ApiResult<()> {
+    /// Opens session `session` (`argv` in `cwd`) with opener `id` (None: the default); in herdr, where `place` says.
+    pub(crate) fn open_with(&self, id: Option<&str>, session: &str, cwd: &str, argv: &[String], place: Option<&Place>) -> ApiResult<()> {
         let openers = self.openers();
         let id = match id {
             Some(i) => i.to_string(),
@@ -362,7 +363,7 @@ impl Hangar {
             return Err(ApiError(400, "unknown_opener".into()));
         };
         let line = shell_argv(shell, cwd, argv).map_err(|e| ApiError(409, e))?;
-        self.launch(shell, app, session, cwd, argv, &line).map_err(|e| ApiError(500, e))
+        self.launch(shell, app, session, cwd, argv, &line, place).map_err(|e| ApiError(if e == "herdr_place_gone" || e == "herdr_window" { 409 } else { 500 }, e))
     }
 
     /// macOS: a running session that isn't in a Terminal tab is in another terminal app (its process's ancestors say
@@ -394,7 +395,7 @@ impl Hangar {
     }
 
     #[cfg(target_os = "macos")]
-    fn launch(&self, shell: &Shell, app: &App, session: &str, cwd: &str, argv: &[String], line: &[Arg]) -> Result<(), String> {
+    fn launch(&self, shell: &Shell, app: &App, session: &str, cwd: &str, argv: &[String], line: &[Arg], place: Option<&Place>) -> Result<(), String> {
         use crate::platform::macos as mac;
         let words: Vec<String> = line.iter().map(|a| a.text().to_string()).collect();
         let exec = format!("exec {}", words.iter().map(|w| posix_quote(w)).collect::<Vec<_>>().join(" "));
@@ -415,24 +416,24 @@ impl Hangar {
                 c.args(["start", "--cwd", cwd, "--"]).args(&words);
                 spawn_detached(c)
             }
-            "herdr" => self.herdr_open(session, cwd, &words),
+            "herdr" => self.herdr_open(session, cwd, &words, place),
             other => Err(format!("unknown app {other}")),
         }
     }
 
     #[cfg(windows)]
-    fn launch(&self, _: &Shell, app: &App, session: &str, cwd: &str, _: &[String], line: &[Arg]) -> Result<(), String> {
+    fn launch(&self, _: &Shell, app: &App, session: &str, cwd: &str, _: &[String], line: &[Arg], place: Option<&Place>) -> Result<(), String> {
         use crate::platform::windows as win;
         match app.id {
             "wt" => win::wt_tab(cwd, line),
             "console" => win::console(cwd, line),
-            "herdr" => self.herdr_open(session, cwd, &line.iter().map(|a| a.text().to_string()).collect::<Vec<_>>()),
+            "herdr" => self.herdr_open(session, cwd, &line.iter().map(|a| a.text().to_string()).collect::<Vec<_>>(), place),
             other => Err(format!("unknown app {other}")),
         }
     }
 
     #[cfg(not(any(target_os = "macos", windows)))]
-    fn launch(&self, _: &Shell, _: &App, _: &str, cwd: &str, argv: &[String], _: &[Arg]) -> Result<(), String> {
+    fn launch(&self, _: &Shell, _: &App, _: &str, cwd: &str, argv: &[String], _: &[Arg], _: Option<&Place>) -> Result<(), String> {
         self.platform.open(cwd, argv)
     }
 }
@@ -441,8 +442,7 @@ impl Hangar {
 #[cfg(windows)]
 const WT_ICON: &str = "<wt>";
 
-#[cfg(target_os = "macos")]
-fn spawn_detached(mut c: std::process::Command) -> Result<(), String> {
+pub(crate) fn spawn_detached(mut c: std::process::Command) -> Result<(), String> {
     use std::process::Stdio;
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = c.spawn().map_err(|e| e.to_string())?;
