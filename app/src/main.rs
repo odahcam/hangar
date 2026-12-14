@@ -123,6 +123,7 @@ fn toggle_login_item(app: &AppHandle) {
     if let Err(e) = if on { l.disable() } else { l.enable() } {
         eprintln!("open at login: {e}");
     }
+    app.state::<Arc<Hangar>>().set_login_item_wanted(!on);
     // Off, unless the item is the machine's (HKLM, left by an elevated Hangar before), which only an admin removes.
     if on && l.is_enabled().unwrap_or(false) {
         eprintln!("open at login: the login item is the machine's (HKLM's Run key); removing it needs an administrator");
@@ -140,10 +141,20 @@ fn machine_login_item(app: &AppHandle) -> bool {
         .is_ok()
 }
 
-/// At startup: a login item from before --hidden is written again, with it; on Windows one in HKLM moves to HKCU (the
-/// removal works only elevated; otherwise it stays, and is said).
+/// At startup: Open at Login as the person left it. A login item taken away under Hangar (on Windows, the installer's
+/// uninstall step, run on every update from its window, deletes it) is written again; one from before Hangar kept the
+/// choice counts as on. A login item from before --hidden is written again, with it; on Windows one in HKLM moves to
+/// HKCU (the removal works only elevated; otherwise it stays, and is said).
 fn update_login_item(app: &AppHandle) {
-    let Some(l) = launcher(app).filter(|l| l.is_enabled().unwrap_or(false)) else { return };
+    let Some(l) = launcher(app) else { return };
+    let hangar = app.state::<Arc<Hangar>>();
+    let present = l.is_enabled().unwrap_or(false);
+    match hangar.login_item_wanted() {
+        Some(true) => {}
+        Some(false) => return,
+        None if present => hangar.set_login_item_wanted(true),
+        None => return,
+    }
     #[cfg(windows)]
     if machine_login_item(app) {
         let _ = l.disable();
