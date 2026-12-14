@@ -44,7 +44,7 @@ impl Hangar {
                 // Told by the same action as ALLOWED and the router (the first segment): /api/herdr/x answers the same.
                 let action = path.strip_prefix("/api/").map(|p| p.split('/').next().unwrap_or(""));
                 if method == "GET" && action == Some("herdr") && r.status < 400 {
-                    r.body = json!({ "enabled": r.body["enabled"], "available": r.body["available"], "restorable": r.body["restorable"] });
+                    r.body = json!({ "enabled": r.body["enabled"], "available": r.body["available"], "restorable": r.body["restorable"], "restoring": r.body["restoring"] });
                 }
                 r
             }

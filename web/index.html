@@ -129,6 +129,13 @@ details p { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 .herdr-place legend { font-weight: 600; font-size: 13px; padding: 0 4px; }
 .herdr-place .place { font-size: 13px; cursor: pointer; }
 .herdr-place .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+/* Information to act on, not a warning: the warning box's shape, in the project's primary color. */
+.info-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; padding: 8px 8px 8px 12px;
+  background: var(--accent-soft); color: var(--fg); border: 1px solid var(--accent); border-radius: 8px; font-size: 13px; }
+.info-card[aria-busy=true] .msg::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; vertical-align: -1px;
+  border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .info-card[aria-busy=true] .msg::before { animation: none; } }
 .warn-box { background: var(--attention-soft); color: var(--attention); border-radius: 6px; padding: 8px 10px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 textarea { width: 100%; box-sizing: border-box; font: 13px var(--sans); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; min-height: 32px; }
 .status { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -262,6 +269,9 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
   </nav>
   <div id="insights" hidden></div>
   <div id="settings" hidden></div>
+  <!-- herdr terminals a restart left without their Claude session: what happens to them, restored by Hangar on its own
+       or with the button (docs/decisions.md). -->
+  <div class="info-card" id="restoreCard" role="status" hidden><span class="msg"></span><button class="btn primary" id="restoreHerdr"></button></div>
   <div class="toolbar" id="toolbar">
     <input type="search" id="q" data-i18n-placeholder="filterPlaceholder" data-i18n-label="filter">
     <select id="acct" data-i18n-label="account" hidden></select>
@@ -274,7 +284,6 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
     <label class="btn"><input type="checkbox" id="liveOnly"> <span data-i18n="openOnly"></span></label>
     <label class="btn"><input type="checkbox" id="suggestedOnly"> <span data-i18n="suggestedOnly"></span></label>
     <button class="btn" id="checkNow" data-i18n="checkNow"></button>
-    <button class="btn primary" id="restoreHerdr" hidden></button>
   </div>
   <div class="stale-bar" id="loadError" role="alert" hidden><span class="msg"></span><button class="btn" data-i18n="retry"></button></div>
   <div class="split" id="split">
@@ -417,10 +426,20 @@ function closeMenus(rerender = true) {
   if (rerender && renderPending) { renderPending = false; render(); }
 }
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu, .more, .picker")) closeMenus(); });
+// The card says what happens to them, as it happens: Hangar restoring them on its own (the button would be a second
+// way to the same thing, so it isn't offered, and the card checks again until they're back), or the button to restore
+// them, busy while it does.
+let restorePoll, restoringNow = false;
 function renderRestore() {
-  const b = $("#restoreHerdr"), lost = herdr?.restorable?.length || 0;
-  b.hidden = !lost || view === "insights" || view === "settings";
-  if (lost && !b.disabled) b.textContent = t("restoreHerdr", { n: lost });
+  const card = $("#restoreCard"), b = $("#restoreHerdr"), lost = herdr?.restorable?.length || 0;
+  card.hidden = !lost || view === "insights" || view === "settings";
+  const auto = !!herdr?.restoring && !restoringNow;
+  card.setAttribute("aria-busy", String(auto || restoringNow));
+  $("#restoreCard .msg").textContent = !lost ? "" : t(auto || restoringNow ? "restoringLost" : "restoreLost", { n: lost });
+  b.hidden = auto;
+  b.textContent = restoringNow ? t("restoring") : t("restoreHerdr", { n: lost });
+  clearTimeout(restorePoll);
+  if (lost && auto) restorePoll = setTimeout(loadHerdr, 3000);
 }
 /** Whether the sessions of the machine shown have come, since start or the last switch: until then the list says
  * they're on their way. */
@@ -1558,11 +1577,15 @@ $("#suggestedOnly").onchange = render;
 $("#checkNow").onclick = (e) => checkNow(e.currentTarget);
 $("#restoreHerdr").onclick = async (e) => {
   const b = e.currentTarget;
-  b.textContent = t("restoring");
+  if (b.disabled) return;
+  restoringNow = true;
+  renderRestore();
   await act(async () => {
     const r = await api("POST", "/api/restore-herdr");
     if (r.failed?.length) throw new Error(t("restoreFailed", { n: r.failed.length, msg: r.failed[0].error }));
   }, t("restoredHerdr"), b);
+  restoringNow = false;
+  await loadHerdr();
   render();
 };
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !document.activeElement?.matches("textarea")) load(); });

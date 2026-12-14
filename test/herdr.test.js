@@ -78,6 +78,21 @@ test("Resume and the global restore type into the recovered terminal instead of 
   assert.equal(sends().length, 2);
 });
 
+// Restoring on its own is the same feature as the button (docs/decisions.md): with it on, what's recovered is said to be
+// on its way, not offered.
+test("with restoring on its own, the recovered terminals are said to be restoring, and none once restored", async () => {
+  const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
+  // The shell isn't at its prompt yet: the background pass leaves it, as after a restart before the shell is up.
+  setTerms([{ address: "t1", pid: 4242, fg: 5000, labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  srv = await start();
+  setTerms([{ address: "t1", pid: 4242, fg: 4242, labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  const st = (await srv.api("GET", "/api/herdr")).json;
+  if (st.restorable.length) assert.equal(st.restoring, true);
+  await waitFor(() => sends().length, { timeout: 20000 });
+  const after = (await srv.api("GET", "/api/herdr")).json;
+  assert.deepEqual([after.restorable, after.restoring], [[], false]);
+});
+
 test("a session that started after the last scan is restored too", async () => {
   setTerms([]);
   srv = await start();
@@ -125,6 +140,7 @@ test("restoring only when asked: the background pass leaves a recovered terminal
   const st = (await srv.api("GET", "/api/herdr")).json;
   assert.equal(st.auto, false);
   assert.deepEqual(st.restorable, [{ terminal: "t1", session: s.id }]);
+  assert.equal(st.restoring, false, "waiting for the button, not being restored");
   assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json.restored, [{ terminal: "t1", session: s.id }]);
   assert.deepEqual(sends().map((c) => c.args[2]), [lineFor(s)]);
 });
