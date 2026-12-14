@@ -122,6 +122,45 @@ test.describe("the login item, the person's own", () => {
     expect(mine()[0].data).toMatch(/--hidden/);
   });
 
+  // The installer's uninstall step (run on an update from its window) deletes the Run value; Hangar keeps the choice
+  // and writes it again on its next start.
+  test("Open at Login turned on comes back after the Run value was taken away", async () => {
+    app = await start([], { HANGAR_E2E_LOGIN: "1" });
+    await app.menu("login");
+    await waitFor(() => ours());
+    await app.stop(); app = null;
+    dropApp();
+    expect(ours()).toBeUndefined();
+    app = await start([], { HANGAR_E2E_LOGIN: "1" });
+    await waitFor(() => /--hidden/.test(ours()?.data ?? ""));
+    expect(mine().map((v) => v.key.split("\\")[0])).toEqual(["HKCU"]);
+  });
+
+  test("Open at Login turned off stays off on the next start", async () => {
+    app = await start([], { HANGAR_E2E_LOGIN: "1" });
+    await app.menu("login");
+    await waitFor(() => ours());
+    await app.menu("login");
+    await waitFor(() => !ours());
+    await app.stop(); app = null;
+    app = await start([], { HANGAR_E2E_LOGIN: "1" });
+    await app.sessions();
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(ours()).toBeUndefined();
+  });
+
+  test("a login item Hangar found from before it kept the choice counts as on", async () => {
+    // Written before the app starts, so the desktop-only skip launchApp makes comes first here.
+    test.skip(test.info().project.name !== "desktop", "the desktop app's own window, menus and login item");
+    setRun({ key: RUNS.find((k) => k.startsWith("HKCU")), name: NAME, data: `"${APP}" --hidden` });
+    app = await start([], { HANGAR_E2E_LOGIN: "1" });
+    await app.sessions();
+    await app.stop(); app = null;
+    dropApp();
+    app = await start([], { HANGAR_E2E_LOGIN: "1" });
+    await waitFor(() => ours());
+  });
+
   test("a login item from before --hidden is written again with it", async () => {
     app = await start([], { HANGAR_E2E_LOGIN: "1" });
     await app.menu("login");
