@@ -482,14 +482,17 @@ impl Hangar {
         Some(self.restore_in(&bin, &t).map(|_| json!({ "restored": t.addr })).map_err(|e| ApiError(500, e)))
     }
 
-    /// GET /api/herdr: the settings, the hc they lead to, whether it answers (asked only with the integration on) and the
-    /// sessions waiting in recovered terminals.
+    /// GET /api/herdr: the settings, the hc they lead to, whether it answers (asked only with the integration on), the
+    /// sessions waiting in recovered terminals and whether Hangar is restoring them itself (docs/decisions.md):
+    /// restoring on its own is on (the tick takes them, at the latest one tick away), or a restore is under way.
     pub(crate) fn herdr_status(&self) -> Value {
         let (on, bin) = (self.herdr_on(), self.hc_bin());
         let terms = bin.as_deref().filter(|_| on).and_then(terminals);
         let restorable: Vec<Value> = terms.iter().flatten().filter(|t| t.recovered()).map(|t| json!({ "terminal": t.addr, "session": t.noted_session() })).collect();
-        json!({ "enabled": on, "auto": self.herdr_auto(), "hcPath": self.herdr_meta(HC_PATH).unwrap_or_default(), "hc": bin,
-            "available": terms.is_some(), "restorable": restorable })
+        let auto = self.herdr_auto();
+        let restoring = !restorable.is_empty() && (auto || RESTORING.try_lock().is_err());
+        json!({ "enabled": on, "auto": auto, "hcPath": self.herdr_meta(HC_PATH).unwrap_or_default(), "hc": bin,
+            "available": terms.is_some(), "restorable": restorable, "restoring": restoring })
     }
 
     /// PATCH /api/herdr: { enabled?, auto?, hcPath? } ("" goes back to finding hc).
