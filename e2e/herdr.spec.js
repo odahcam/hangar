@@ -14,31 +14,80 @@ test.beforeEach(async () => {
 });
 test.afterEach(async () => { await srv?.stop(); srv = null; if (w) cleanup(w); w = null; });
 
-// hc stands in: one recovered terminal until a restore call, which answers `answer`.
-function herdr(answer) {
-  let lost = [{ terminal: "t7", session: id }], posted = 0;
-  const handler = ({ method, path }) => {
-    if (method === "GET" && path === "/api/herdr") return { json: { available: true, restorable: lost } };
+// hc stands in: one recovered terminal until a restore call, which answers `answer` (held until `release` when given);
+// restoring on its own is off unless `restoring` says Hangar is at it.
+function herdr(answer, { restoring = false, held = null } = {}) {
+  const st = { lost: [{ terminal: "t7", session: id }], restoring }, posted = { n: 0 };
+  const handler = async ({ method, path }) => {
+    if (method === "GET" && path === "/api/herdr") return { json: { available: true, restorable: st.lost, restoring: st.restoring && st.lost.length > 0 } };
     if (method === "POST" && path === "/api/restore-herdr") {
-      posted++;
-      if (!answer.failed.length) lost = [];
+      posted.n++;
+      if (held) await held;
+      if (!answer.failed.length) st.lost = [];
       return { json: answer };
     }
     return null;
   };
-  return { handler, posted: () => posted };
+  return { handler, st, posted: () => posted.n };
 }
+const card = (page) => page.locator("#restoreCard");
 
-test("the sessions herdr lost show as one button that restores them", async ({ page }) => {
-  const h = herdr({ restored: [{ terminal: "t7", session: id }], failed: [] });
+test("the sessions herdr lost show in a card that says what it restores, with the button that does", async ({ page }) => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const h = herdr({ restored: [{ terminal: "t7", session: id }], failed: [] }, { held });
   await srv.intercept(page, h.handler);
   page = await srv.open(page);
-  const b = page.locator("#restoreHerdr");
-  await expect(b).toHaveText("Restore 1 in herdr");
+  await expect(card(page)).toBeVisible();
+  await expect(card(page).locator(".msg")).toHaveText("1 Claude sessions lost their herdr terminal in a restart. Restoring resumes each one in its own terminal.");
+  const b = card(page).getByRole("button", { name: "Restore 1 in herdr" });
+  // Not alone on the toolbar's line: the card is a line of its own, above it.
+  await expect(page.locator("#toolbar #restoreHerdr")).toHaveCount(0);
+  const [c, tb] = [await card(page).boundingBox(), await page.locator("#toolbar").boundingBox()];
+  expect(c.y + c.height).toBeLessThanOrEqual(tb.y);
+  // Its colors are the project's primary: the border, and the button's background.
+  const accent = await page.evaluate(() => { const p = document.createElement("i"); p.style.color = "var(--accent)"; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; });
+  expect(await card(page).evaluate((e) => getComputedStyle(e).borderTopColor)).toBe(accent);
+  expect(await b.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe(accent);
   await b.click();
+  // While it restores, the card says so and the button can't be pressed again.
+  await expect(card(page)).toHaveAttribute("aria-busy", "true");
+  await expect(card(page).locator(".msg")).toHaveText("Restoring 1 Claude sessions in the herdr terminals a restart took them from…");
+  await expect(card(page).getByRole("button", { name: "Restoring…" })).toBeDisabled();
+  release();
   await expect(page.locator("#toast")).toContainText("Sessions restored in herdr");
   expect(h.posted()).toBe(1);
-  await expect(b).toBeHidden();
+  await expect(card(page)).toBeHidden();
+});
+
+// Restoring on its own and the button are one feature (docs/decisions.md): while Hangar restores them, the card says so
+// and offers nothing, then goes once they're back.
+test("while Hangar restores them on its own, the card says so and offers no button", async ({ page }) => {
+  const h = herdr({ restored: [], failed: [] }, { restoring: true });
+  await srv.intercept(page, h.handler);
+  page = await srv.open(page);
+  await expect(card(page)).toBeVisible();
+  await expect(card(page)).toHaveAttribute("aria-busy", "true");
+  await expect(card(page).locator(".msg")).toHaveText("Restoring 1 Claude sessions in the herdr terminals a restart took them from…");
+  await expect(page.locator("#restoreHerdr")).toBeHidden();
+  // Restored by the background pass: the card checks again and goes.
+  h.st.lost = [];
+  await expect(card(page)).toBeHidden({ timeout: 8000 });
+  expect(h.posted()).toBe(0);
+});
+
+test("the card stays out of Insights and Settings", async ({ page }) => {
+  const h = herdr({ restored: [], failed: [] });
+  await srv.intercept(page, h.handler);
+  page = await srv.open(page);
+  await expect(card(page)).toBeVisible();
+  await page.locator("#tabs").getByRole("button", { name: "Insights" }).click();
+  await expect(card(page)).toBeHidden();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(card(page)).toBeHidden();
+  await page.getByRole("button", { name: "← Back" }).click();
+  await page.locator("#tabs").getByRole("button", { name: "Done" }).click();
+  await expect(card(page)).toBeVisible();
 });
 
 test("a restore that fails says why and keeps the button", async ({ page }) => {

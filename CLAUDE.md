@@ -12,6 +12,11 @@ Every feature and behavior gets exhaustive e2e specs.
 
 Every understanding and decision agreed in a session goes into `docs/decisions.md` when it's made, and is read before changing what it covers.
 
+## Merge
+
+A PR is merged only with the user's explicit ok for that PR, after they tested it. A reference to items of a list ("1
+e 2") is not that ok.
+
 ## CI
 
 - `.github/workflows/ci.yml` runs on pushes to `main`, on PRs and by hand; a branch without a PR runs it with
