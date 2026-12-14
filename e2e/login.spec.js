@@ -150,6 +150,8 @@ test.describe("the login item, the person's own", () => {
   });
 
   test("a login item Hangar found from before it kept the choice counts as on", async () => {
+    // Written before the app starts, so the desktop-only skip launchApp makes comes first here.
+    test.skip(test.info().project.name !== "desktop", "the desktop app's own window, menus and login item");
     setRun({ key: RUNS.find((k) => k.startsWith("HKCU")), name: NAME, data: `"${APP}" --hidden` });
     app = await start([], { HANGAR_E2E_LOGIN: "1" });
     await app.sessions();
