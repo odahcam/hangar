@@ -4,8 +4,8 @@
 # so each release updates both lines and redeploys the Worker.
 # Everything runs inside the function, called on the last line, so a download cut short runs nothing.
 function Install-Hangar {
-    $version = '0.5.1'
-    $sha256 = '3fd2d712fc06b9e55ce6b7aab21d87d7b8d33589c6386d0afe65ab650e1b2262'
+    $version = '0.6.0'
+    $sha256 = 'be024797df853ba9e4a291a828f7312af51deda403eaea7eb5c1a1997d57daaa'
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     if (-not [Environment]::Is64BitOperatingSystem) { throw 'Hangar needs 64-bit Windows' }
