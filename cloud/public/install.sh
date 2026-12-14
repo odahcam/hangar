@@ -6,8 +6,8 @@
 # Everything runs inside main, called on the last line, so a download cut short runs nothing.
 set -eu
 
-VERSION=0.5.1
-SHA256=eb7ee05e784d59b494c11db69c8d9d350f218d1bfd5badc1f7bcbb0ba2beef3f
+VERSION=0.6.0
+SHA256=346163ded7b697a097c7716499afbff0ca3d868d6d37bf2d2e67939730796786
 
 main() {
 	repo="https://github.com/odahcam/hangar/releases/download/v$VERSION/Hangar.zip"
