@@ -187,6 +187,19 @@ impl Hangar {
         self.cloud.get().cloned()
     }
 
+    /// Whether the person turned Open at Login on, as Hangar keeps it (None: never said since this was kept). The
+    /// login item itself can be taken away under Hangar (the installer's uninstall step deletes it), so the app writes
+    /// it again from this.
+    pub fn login_item_wanted(&self) -> Option<bool> {
+        db::get_meta(&self.db(), "login_item").ok().flatten().map(|v| v == "on")
+    }
+
+    pub fn set_login_item_wanted(&self, on: bool) {
+        if let Err(e) = db::set_meta(&self.db(), "login_item", if on { "on" } else { "off" }) {
+            eprintln!("open at login: {e}");
+        }
+    }
+
     /// POST /api/cloud/login → {url} to open in the browser; /callback {url} with the deep link; /logout;
     /// /call {device, method, path, body} → the other machine's reply. Local only: handle_remote never reaches these.
     fn cloud_route(&self, method: &str, what: &str, body: &Value) -> ApiResult {
