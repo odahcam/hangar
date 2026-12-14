@@ -323,7 +323,7 @@ let lastTab = view === "settings" ? "pending" : view;
 function showView(v) {
   if (v !== "settings") { lastTab = v; try { localStorage.setItem("view", v); } catch {} }
   view = v;
-  if (v === "settings") loadOwn();
+  if (v === "settings") { loadOwn(); loadApp(); }
   closeMenus(false);
   render();
 }
@@ -616,7 +616,7 @@ function render() {
   if (ins || set) $("#empty").hidden = true;
   if (ins) return loadInsights();
   // Settings are this machine's whichever machine is shown (see `own`).
-  const local = here() ? [accountsPanel(), openersSettings(), classifierSettings(), herdrSettings(), languageSettings()] : [el("div", { class: "meta", text: t("loading") })];
+  const local = here() ? [accountsPanel(), openersSettings(), classifierSettings(), herdrSettings(), appSettings(), languageSettings()] : [el("div", { class: "meta", text: t("loading") })];
   if (set) return $("#settings").replaceChildren(...[el("div", {}, [btn(t("back"), "", settingsBack)]), ...local, cloudPanel(), remotePanel()].filter(Boolean));
   const qs = $("#q").value.toLowerCase(), p = $("#proj").value, liveOnly = $("#liveOnly").checked, suggestedOnly = $("#suggestedOnly").checked;
   const acct = multi() ? $("#acct").value : "";
@@ -1278,6 +1278,30 @@ function openersSettings() {
 }
 
 // The UI's language, in Settings: an app, not a website with a picker on top.
+// The app itself, this machine's whichever is picked (GET /api/app): Open at Login, the same switch as the menu's and
+// the tray's, and on Windows where closing and minimizing the window go. Re-read when the menu or the tray changes it.
+let appPrefs = null;
+function loadApp() {
+  return apiLocal("GET", "/api/app").then((a) => {
+    // Unchanged, nothing to draw again: a redraw would take away a select or field under the pointer.
+    if (JSON.stringify(a) === JSON.stringify(appPrefs)) return;
+    appPrefs = a;
+    if (view === "settings" && !document.activeElement?.matches("input[type=text], select")) render();
+  }, () => {});
+}
+window.appSettingsChanged = loadApp;
+function appSettings() {
+  if (!appPrefs) return null;
+  const box = (key, label) => {
+    const b = el("input", { type: "checkbox", id: key });
+    b.checked = !!appPrefs[key];
+    b.onchange = () => mutate(() => { appPrefs[key] = b.checked; }, () => apiLocal("PATCH", "/api/app", { [key]: b.checked }), { rerender: false });
+    return el("label", { class: "btn" }, [b, " " + label]);
+  };
+  return panel(t("pApp"), "", [box("openAtLogin", t("openAtLogin")),
+    ...(appPrefs.tray ? [box("closeToTray", t("closeToTray")), box("minimizeToTray", t("minimizeToTray"))] : [])]);
+}
+
 function languageSettings() {
   const sel = el("select", { id: "locale", "aria-label": t("language") }, [el("option", { value: "en", text: "English" }), el("option", { value: "pt", text: "Português" })]);
   sel.value = LOCALE;
@@ -1593,6 +1617,8 @@ $("#loadError button").onclick = (e) => retry(e.currentTarget);
 // The list says its sessions are on their way before the first answer (Insights renders once the load is in).
 if (view !== "insights") render();
 load();
+// Ready before Settings open, so they don't draw a panel late.
+loadApp();
 </script>
 </body>
 </html>

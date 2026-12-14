@@ -63,6 +63,45 @@ test("started without --hidden, the window shows", async () => {
   expect((await app.window()).visible).toBe(true);
 });
 
+// Closing and minimizing the window on Windows: closing leaves Hangar in the tray unless Settings say to quit;
+// minimizing puts it in the tray when Settings say so. The tray's Open Hangar brings the window back.
+test("closing the window leaves Hangar running in the tray, and Open Hangar brings it back", async () => {
+  app = await start([]);
+  await app.menu("window-close");
+  await expect.poll(async () => (await app.window()).visible).toBe(false);
+  expect((await app.sessions()).map((s) => s.title)).toEqual(["Rate limiter"]);
+  await app.menu("tray-open");
+  await expect.poll(async () => (await app.window()).visible).toBe(true);
+});
+
+test("with closing to the tray turned off in Settings, closing the window quits Hangar", async () => {
+  app = await start([]);
+  const page = await app.open();
+  await page.getByRole("button", { name: "Settings" }).click();
+  const box = page.getByRole("checkbox", { name: "Closing the window keeps Hangar in the tray" });
+  await expect(box).toBeChecked();
+  await box.uncheck();
+  await expect.poll(async () => (await app.api("GET", "/api/app")).json.closeToTray).toBe(false);
+  expect(await app.quits(() => app.menu("window-close"))).toBe(0);
+});
+
+test("minimizing puts the window in the tray only when Settings say so", async () => {
+  app = await start([]);
+  await app.menu("window-minimize");
+  await new Promise((r) => setTimeout(r, 1000));
+  // Off: an ordinary minimize, still a window of the taskbar (WebView2 reports a minimized window as visible).
+  expect((await app.window()).visible).toBe(true);
+  await app.menu("tray-open");
+  const page = await app.open();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("checkbox", { name: "Minimizing the window puts it in the tray" }).check();
+  await expect.poll(async () => (await app.api("GET", "/api/app")).json.minimizeToTray).toBe(true);
+  await app.menu("window-minimize");
+  await expect.poll(async () => (await app.window()).visible).toBe(false);
+  await app.menu("tray-open");
+  await expect.poll(async () => (await app.window()).visible).toBe(true);
+});
+
 // The login item: a value named after the app in HKCU's Run key, even with the app elevated (as on CI), never in
 // HKLM's (which starts it for every user); both are looked at. Turning it on or off also writes StartupApproved\Run
 // (Task Manager's switch). The installed Hangar's login item has the same name, so these keys are exported before each
@@ -159,6 +198,22 @@ test.describe("the login item, the person's own", () => {
     dropApp();
     app = await start([], { HANGAR_E2E_LOGIN: "1" });
     await waitFor(() => ours());
+  });
+
+  test("Settings' Open at login writes the login item and takes it away, like the menu's", async () => {
+    app = await start([], { HANGAR_E2E_LOGIN: "1" });
+    const page = await app.open();
+    await page.getByRole("button", { name: "Settings" }).click();
+    const box = page.getByRole("checkbox", { name: "Open at login, without the window" });
+    await expect(box).not.toBeChecked();
+    await box.check();
+    await waitFor(() => /--hidden/.test(ours()?.data ?? ""));
+    await box.uncheck();
+    await waitFor(() => !ours());
+    // The menu's switch shows in Settings too.
+    await app.menu("login");
+    await waitFor(() => ours());
+    await expect(box).toBeChecked();
   });
 
   test("a login item from before --hidden is written again with it", async () => {
