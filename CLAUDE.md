@@ -12,6 +12,11 @@ Every feature and behavior gets exhaustive e2e specs.
 
 Every understanding and decision agreed in a session goes into `docs/decisions.md` when it's made, and is read before changing what it covers.
 
+## Public repository
+
+This repository is public: files, commits, issues, PRs, comments and releases never name the user's clients or their
+security rules, nor the user's machines, accounts and paths. Say "a corporate Windows machine", "another machine".
+
 ## Merge
 
 A PR is merged only with the user's explicit ok for that PR, after they tested it. A reference to items of a list ("1
