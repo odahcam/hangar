@@ -192,6 +192,13 @@ async function launchDesktop(w, env, args = []) {
         return { visible: await w.isVisible(), width: s.width, height: s.height };
       });
     },
+    // Whether the native window is shown and whether it's minimized.
+    async shown() {
+      return page.evaluate(async () => {
+        const w = window.__TAURI__.window.getCurrentWindow();
+        return { visible: await w.isVisible(), minimized: await w.isMinimized() };
+      });
+    },
     // The app quits by itself (a menu's Quit): resolves with its exit code.
     async quits(fn, timeout = 15000) {
       quitting = true;

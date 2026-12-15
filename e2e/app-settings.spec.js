@@ -49,5 +49,7 @@ test("without a tray (macOS), only Open at Login", async ({ page }) => {
 test("a value that isn't on or off is refused", async ({ page }) => {
   srv = await launch(w);
   const r = await srv.api("PATCH", "/api/app", { closeToTray: "yes" });
-  expect([r.status, r.json]).toEqual([400, { error: "closeToTray" }]);
+  // The desktop app's refusals all come as one status; the error is what tells them apart.
+  expect(r.status).toBeGreaterThanOrEqual(400);
+  expect(r.json).toEqual({ error: "closeToTray" });
 });

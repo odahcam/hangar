@@ -434,7 +434,8 @@ fn main() {
                             api.prevent_close();
                             let _ = w.hide();
                         }
-                        tauri::WindowEvent::Resized(_) if w.is_minimized().unwrap_or(false) && hangar.minimize_to_tray() => {
+                        // Windows reports a minimize as a resize to 0×0, before the window may say it's minimized.
+                        tauri::WindowEvent::Resized(s) if (s.width == 0 && s.height == 0 || w.is_minimized().unwrap_or(false)) && hangar.minimize_to_tray() => {
                             let _ = w.hide();
                         }
                         _ => {}
