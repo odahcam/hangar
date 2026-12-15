@@ -208,9 +208,10 @@ test("with another machine picked, Settings show and save this machine's, as the
   });
   page = await srv.open(page);
   await page.getByRole("button", { name: "Settings" }).click();
-  // Openers and herdr come after the list: Settings as normal once both are in.
+  // Openers, herdr and the app's own settings come after the list: Settings as normal once they're in.
   await expect(page.locator("#herdrOn")).toBeVisible();
   await expect(page.locator("#appPicker")).toBeVisible();
+  await expect(page.locator("#openAtLogin")).toBeVisible();
   const normal = await page.locator("#settings .panel > h2").allTextContents();
   await page.getByRole("button", { name: "← Back" }).click();
 
