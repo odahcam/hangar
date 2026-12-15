@@ -88,18 +88,18 @@ test("with closing to the tray turned off in Settings, closing the window quits 
 test("minimizing puts the window in the tray only when Settings say so", async () => {
   app = await start([]);
   await app.menu("window-minimize");
-  await new Promise((r) => setTimeout(r, 1000));
-  // Off: an ordinary minimize, still a window of the taskbar (WebView2 reports a minimized window as visible).
-  expect((await app.window()).visible).toBe(true);
+  // Off: an ordinary minimize, the window still there (minimized, not hidden).
+  await expect.poll(() => app.shown()).toEqual({ visible: true, minimized: true });
   await app.menu("tray-open");
+  await expect.poll(() => app.shown()).toEqual({ visible: true, minimized: false });
   const page = await app.open();
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("checkbox", { name: "Minimizing the window puts it in the tray" }).check();
   await expect.poll(async () => (await app.api("GET", "/api/app")).json.minimizeToTray).toBe(true);
   await app.menu("window-minimize");
-  await expect.poll(async () => (await app.window()).visible).toBe(false);
+  await expect.poll(async () => (await app.shown()).visible).toBe(false);
   await app.menu("tray-open");
-  await expect.poll(async () => (await app.window()).visible).toBe(true);
+  await expect.poll(() => app.shown()).toEqual({ visible: true, minimized: false });
 });
 
 // The login item: a value named after the app in HKCU's Run key, even with the app elevated (as on CI), never in
