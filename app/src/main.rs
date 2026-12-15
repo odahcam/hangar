@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
 
-/// Passed by the login item: Hangar comes up without its window (on Windows, in the tray).
+/// Passed by the login item: Hangar comes up as Settings say (Hangar::login_start): without its window (on Windows, in
+/// the tray), with it minimized, or shown.
 const HIDDEN: &str = "--hidden";
 
 /// A hangar:// link: only the sign-in callback means anything, and the core accepts it only for the sign-in it is
@@ -279,7 +280,11 @@ fn main() {
     hangar.spawn_background();
     // Test instances run side by side on throwaway data: no single instance, no device identity in the real keychain.
     let test_instance = std::env::var_os("HANGAR_WEBVIEW_DATA").is_some();
-    let hidden = std::env::args().any(|a| a == HIDDEN);
+    // Started by the login item: how it comes up is Settings' to say (in the tray, the window minimized, or shown).
+    let from_login = std::env::args().any(|a| a == HIDDEN);
+    let login_start = if from_login { hangar.login_start() } else { "window".into() };
+    let hidden = login_start == "tray";
+    let minimized = login_start == "minimized";
     let login_item = !test_instance || std::env::var_os("HANGAR_E2E_LOGIN").is_some();
     LOGIN_ITEM.store(login_item, Ordering::SeqCst);
     #[cfg(debug_assertions)]
@@ -410,6 +415,9 @@ fn main() {
                     internal
                 })
                 .build()?;
+            if minimized {
+                let _ = window.minimize();
+            }
             // On macOS closing the window keeps Hangar running (done detection, backups); the Dock icon brings it back.
             #[cfg(target_os = "macos")]
             {

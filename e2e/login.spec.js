@@ -58,6 +58,17 @@ test("once shown, the window's size is saved on quit", async () => {
   expect(JSON.parse(fs.readFileSync(stateFile, "utf8")).main).toMatchObject({ width, height });
 });
 
+// How the login item brings Hangar up is Settings' to say: in the tray (above), the window minimized, or shown.
+for (const [mode, shown] of [["minimized", { visible: true, minimized: true }], ["window", { visible: true, minimized: false }], ["tray", { visible: false, minimized: false }]]) {
+  test(`started from the login item set to start "${mode}", the window is ${JSON.stringify(shown)}`, async () => {
+    app = await start([]);
+    await app.api("PATCH", "/api/app", { loginStart: mode });
+    await app.stop(); app = null;
+    app = await start();
+    await expect.poll(() => app.shown()).toEqual(shown);
+  });
+}
+
 test("started without --hidden, the window shows", async () => {
   app = await start([]);
   expect((await app.window()).visible).toBe(true);
@@ -204,7 +215,7 @@ test.describe("the login item, the person's own", () => {
     app = await start([], { HANGAR_E2E_LOGIN: "1" });
     const page = await app.open();
     await page.getByRole("button", { name: "Settings" }).click();
-    const box = page.getByRole("checkbox", { name: "Open at login, without the window" });
+    const box = page.getByRole("checkbox", { name: "Open at login" });
     await expect(box).not.toBeChecked();
     await box.check();
     await waitFor(() => /--hidden/.test(ours()?.data ?? ""));

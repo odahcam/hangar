@@ -129,6 +129,7 @@ details p { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 .herdr-place legend { font-weight: 600; font-size: 13px; padding: 0 4px; }
 .herdr-place .place { font-size: 13px; cursor: pointer; }
 .herdr-place .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.panel .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 /* Information to act on, not a warning: the warning box's shape, in the project's primary color. */
 .info-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; padding: 8px 8px 8px 12px;
   background: var(--accent-soft); color: var(--fg); border: 1px solid var(--accent); border-radius: 8px; font-size: 13px; }
@@ -1292,13 +1293,25 @@ function loadApp() {
 window.appSettingsChanged = loadApp;
 function appSettings() {
   if (!appPrefs) return null;
+  // Saved as they change; nothing else depends on them, so no reload of the list follows (it would redraw the panel
+  // under the next change). A refusal puts back what Hangar has.
+  const save = (patch) => { Object.assign(appPrefs, patch); apiLocal("PATCH", "/api/app", patch).catch((e) => { toastError(failed(e)); appPrefs = null; loadApp(); }); };
   const box = (key, label) => {
     const b = el("input", { type: "checkbox", id: key });
     b.checked = !!appPrefs[key];
-    b.onchange = () => mutate(() => { appPrefs[key] = b.checked; }, () => apiLocal("PATCH", "/api/app", { [key]: b.checked }), { rerender: false });
+    b.onchange = () => save({ [key]: b.checked });
     return el("label", { class: "btn" }, [b, " " + label]);
   };
-  return panel(t("pApp"), "", [box("openAtLogin", t("openAtLogin")),
+  // How the login item brings Hangar up: in the tray (on macOS, without the window), the window minimized, or shown.
+  const start = el("select", { id: "loginStart", "aria-label": t("loginStart") }, [
+    el("option", { value: "tray", text: t(appPrefs.tray ? "loginStartTray" : "loginStartHidden") }),
+    el("option", { value: "minimized", text: t("loginStartMinimized") }), el("option", { value: "window", text: t("loginStartWindow") })]);
+  start.value = appPrefs.loginStart || "tray";
+  start.disabled = !appPrefs.openAtLogin;
+  start.onchange = () => save({ loginStart: start.value });
+  const login = box("openAtLogin", t("openAtLogin"));
+  login.querySelector("input").addEventListener("change", (e) => { start.disabled = !e.target.checked; });
+  return panel(t("pApp"), "", [el("div", { class: "row" }, [login, el("label", { class: "transfer" }, [t("loginStart") + " ", start])]),
     ...(appPrefs.tray ? [box("closeToTray", t("closeToTray")), box("minimizeToTray", t("minimizeToTray"))] : [])]);
 }
 
