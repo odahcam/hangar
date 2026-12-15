@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
 
-/// Passed by the login item: Hangar comes up without its window (on Windows, in the tray).
+/// Passed by the login item: Hangar comes up as Settings say (Hangar::login_start): without its window (on Windows, in
+/// the tray), with it minimized, or shown.
 const HIDDEN: &str = "--hidden";
 
 /// A hangar:// link: only the sign-in callback means anything, and the core accepts it only for the sign-in it is
@@ -40,17 +41,23 @@ fn open_link(app: &AppHandle, url: &str) {
 
 /// The UI's whole API: `api(method, path, body)` resolves to the JSON body or rejects with its `error`.
 #[tauri::command(async)]
-fn api(hangar: tauri::State<'_, Arc<Hangar>>, method: String, path: String, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+fn api(app: AppHandle, hangar: tauri::State<'_, Arc<Hangar>>, method: String, path: String, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    let login = body.as_ref().and_then(|b| b["openAtLogin"].as_bool());
     let body = body.map(|b| b.to_string()).unwrap_or_default();
     let r = hangar.handle(&method, &path, &body);
     if r.status < 400 {
+        // Open at Login from Settings: the core kept the choice, the login item follows it.
+        if let (true, Some(on)) = (method == "PATCH" && path == "/api/app", login) {
+            set_login_item(&app, on);
+        }
         Ok(r.body)
     } else {
         Err(r.body["error"].as_str().map_or_else(|| r.status.to_string(), String::from))
     }
 }
 
-struct LoginItem(CheckMenuItem<Wry>);
+/// Open at Login's check items: the app menu's, and the tray's on Windows.
+struct LoginItem(std::sync::Mutex<Vec<CheckMenuItem<Wry>>>);
 
 fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, CheckMenuItem<Wry>)> {
     let login = CheckMenuItem::with_id(app, "login", "Open at Login", true, false, None::<&str>)?;
@@ -108,27 +115,42 @@ fn login_enabled(app: &AppHandle) -> bool {
 }
 
 fn refresh_login_item(app: &AppHandle) {
-    let _ = app.state::<LoginItem>().0.set_checked(login_enabled(app));
+    let on = login_enabled(app);
+    for item in app.state::<LoginItem>().0.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let _ = item.set_checked(on);
+    }
 }
 
 /// A test instance leaves the login item alone (it would point it at the test build), unless a spec is about it.
 static LOGIN_ITEM: AtomicBool = AtomicBool::new(true);
 
+/// Open at Login on or off: the login item written or removed, the menus' checks and Settings brought in line.
+fn set_login_item(app: &AppHandle, on: bool) {
+    if LOGIN_ITEM.load(Ordering::SeqCst) {
+        if let Some(l) = launcher(app) {
+            if let Err(e) = if on { l.enable() } else { l.disable() } {
+                eprintln!("open at login: {e}");
+            }
+            // Off, unless the item is the machine's (HKLM, left by an elevated Hangar before), which only an admin removes.
+            if !on && l.is_enabled().unwrap_or(false) {
+                eprintln!("open at login: the login item is the machine's (HKLM's Run key); removing it needs an administrator");
+            }
+        }
+    }
+    refresh_login_item(app);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.eval("window.appSettingsChanged?.()");
+    }
+}
+
+/// The menu's and the tray's Open at Login: the other way round from now, kept by the core like Settings' switch.
 fn toggle_login_item(app: &AppHandle) {
     if !LOGIN_ITEM.load(Ordering::SeqCst) {
         return;
     }
-    let Some(l) = launcher(app) else { return };
-    let on = l.is_enabled().unwrap_or(false);
-    if let Err(e) = if on { l.disable() } else { l.enable() } {
-        eprintln!("open at login: {e}");
-    }
-    app.state::<Arc<Hangar>>().set_login_item_wanted(!on);
-    // Off, unless the item is the machine's (HKLM, left by an elevated Hangar before), which only an admin removes.
-    if on && l.is_enabled().unwrap_or(false) {
-        eprintln!("open at login: the login item is the machine's (HKLM's Run key); removing it needs an administrator");
-    }
-    refresh_login_item(app);
+    let on = !login_enabled(app);
+    app.state::<Arc<Hangar>>().set_login_item_wanted(on);
+    set_login_item(app, on);
 }
 
 /// Windows: a login item in HKLM's Run key, which starts Hangar for every user (the autostart plugin wrote one when
@@ -179,6 +201,10 @@ fn show_main(app: &AppHandle) {
             let _ = w.restore_state(StateFlags::all() - StateFlags::VISIBLE);
         }
         let _ = w.show();
+        // Hidden while minimized (minimize to tray): it comes back as a window, not as a taskbar button.
+        if w.is_minimized().unwrap_or(false) {
+            let _ = w.unminimize();
+        }
         let _ = w.set_focus();
     }
 }
@@ -186,7 +212,7 @@ fn show_main(app: &AppHandle) {
 /// The app menu's and the tray's items.
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
-        "login" => toggle_login_item(app),
+        "login" | "tray-login" => toggle_login_item(app),
         "tray-open" => show_main(app),
         "tray-quit" => app.exit(0),
         "reload" => {
@@ -209,18 +235,26 @@ fn on_menu(app: &AppHandle, id: &str) {
 #[cfg(debug_assertions)]
 #[tauri::command]
 fn e2e_menu(app: AppHandle, id: String) {
-    on_menu(&app, &id);
+    // ...and the window's own close and minimize buttons, as the person would press them.
+    let w = app.get_webview_window("main");
+    match (id.as_str(), w) {
+        ("window-close", Some(w)) => drop(w.close()),
+        ("window-minimize", Some(w)) => drop(w.minimize()),
+        _ => on_menu(&app, &id),
+    }
 }
 
-/// Windows: the tray icon brings the window back (a click, or Open Hangar) and quits.
+/// Windows: the tray icon brings the window back (a click, or Open Hangar), turns Open at Login on or off, and quits.
 #[cfg(windows)]
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     let open = MenuItem::with_id(app, "tray-open", "Open Hangar", true, None::<&str>)?;
+    let login = CheckMenuItem::with_id(app, "tray-login", "Open at Login", true, login_enabled(app), None::<&str>)?;
     let quit = MenuItem::with_id(app, "tray-quit", "Quit", true, None::<&str>)?;
+    app.state::<LoginItem>().0.lock().unwrap_or_else(|e| e.into_inner()).push(login.clone());
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("Hangar")
-        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .menu(&Menu::with_items(app, &[&open, &login, &PredefinedMenuItem::separator(app)?, &quit])?)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, e| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
@@ -246,7 +280,11 @@ fn main() {
     hangar.spawn_background();
     // Test instances run side by side on throwaway data: no single instance, no device identity in the real keychain.
     let test_instance = std::env::var_os("HANGAR_WEBVIEW_DATA").is_some();
-    let hidden = std::env::args().any(|a| a == HIDDEN);
+    // Started by the login item: how it comes up is Settings' to say (in the tray, the window minimized, or shown).
+    let from_login = std::env::args().any(|a| a == HIDDEN);
+    let login_start = if from_login { hangar.login_start() } else { "window".into() };
+    let hidden = login_start == "tray";
+    let minimized = login_start == "minimized";
     let login_item = !test_instance || std::env::var_os("HANGAR_E2E_LOGIN").is_some();
     LOGIN_ITEM.store(login_item, Ordering::SeqCst);
     #[cfg(debug_assertions)]
@@ -326,7 +364,7 @@ fn main() {
             }
             let (menu, login) = build_menu(&handle)?;
             app.set_menu(menu)?;
-            app.manage(LoginItem(login));
+            app.manage(LoginItem(std::sync::Mutex::new(vec![login])));
             refresh_login_item(&handle);
             if login_item {
                 update_login_item(&handle);
@@ -377,6 +415,9 @@ fn main() {
                     internal
                 })
                 .build()?;
+            if minimized {
+                let _ = window.minimize();
+            }
             // On macOS closing the window keeps Hangar running (done detection, backups); the Dock icon brings it back.
             #[cfg(target_os = "macos")]
             {
@@ -388,8 +429,34 @@ fn main() {
                     }
                 });
             }
+            // Windows: closing leaves Hangar in the tray unless Settings say to quit; minimizing puts it in the tray
+            // when Settings say so. Either way Hangar keeps running (done detection, backups, herdr).
             #[cfg(not(target_os = "macos"))]
-            let _ = window;
+            {
+                let w = window.clone();
+                let h = handle.clone();
+                window.on_window_event(move |e| {
+                    let hangar = h.state::<Arc<Hangar>>();
+                    match e {
+                        tauri::WindowEvent::CloseRequested { api, .. } if hangar.close_to_tray() => {
+                            api.prevent_close();
+                            let _ = w.hide();
+                        }
+                        // Windows reports a minimize as a resize to 0×0, before the window may say it's minimized.
+                        // Hidden once the minimize is over: hiding while Windows is still minimizing it doesn't stick.
+                        tauri::WindowEvent::Resized(s) if (s.width == 0 && s.height == 0 || w.is_minimized().unwrap_or(false)) && hangar.minimize_to_tray() => {
+                            let w = w.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(200));
+                                if w.is_minimized().unwrap_or(false) {
+                                    let _ = w.hide();
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                });
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

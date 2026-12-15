@@ -28,6 +28,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
+/// How the login item may start Hangar (Hangar::login_start).
+const LOGIN_STARTS: [&str; 3] = ["tray", "minimized", "window"];
+
 pub(crate) static UUID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").unwrap());
 pub(crate) const HOUR: f64 = 36e5;
@@ -200,6 +203,58 @@ impl Hangar {
         }
     }
 
+    /// Windows: closing the window leaves Hangar in the tray (on unless turned off), instead of quitting it.
+    pub fn close_to_tray(&self) -> bool {
+        db::get_meta(&self.db(), "close_to_tray").ok().flatten().as_deref() != Some("off")
+    }
+
+    /// Windows: minimizing the window puts it in the tray, out of the taskbar (off unless turned on).
+    pub fn minimize_to_tray(&self) -> bool {
+        db::get_meta(&self.db(), "minimize_to_tray").ok().flatten().as_deref() == Some("on")
+    }
+
+    /// How Hangar comes up when the login item starts it: "tray" (no window; on macOS, without the window), "minimized"
+    /// (the window minimized) or "window" (the window shown).
+    pub fn login_start(&self) -> String {
+        db::get_meta(&self.db(), "login_start").ok().flatten().filter(|v| LOGIN_STARTS.contains(&v.as_str())).unwrap_or_else(|| "tray".into())
+    }
+
+    /// GET /api/app: the desktop app's own settings, as Settings shows them: Open at Login and how it starts Hangar,
+    /// and where closing and minimizing the window go (`tray`: there is a tray to go to, on Windows).
+    fn app_settings(&self) -> Value {
+        let tray = cfg!(windows) || std::env::var_os("HANGAR_TEST_TRAY").is_some();
+        json!({ "openAtLogin": self.login_item_wanted().unwrap_or(false), "loginStart": self.login_start(), "tray": tray,
+            "closeToTray": self.close_to_tray(), "minimizeToTray": self.minimize_to_tray() })
+    }
+
+    /// PATCH /api/app { openAtLogin?, loginStart?, closeToTray?, minimizeToTray? }: kept here; the desktop app writes the
+    /// login item from it (app/src/main.rs).
+    fn set_app_settings(&self, body: &Value) -> ApiResult {
+        let start = match &body["loginStart"] {
+            Value::Null => None,
+            Value::String(s) if LOGIN_STARTS.contains(&s.as_str()) => Some(s.clone()),
+            _ => return Err(ApiError(400, "loginStart".into())),
+        };
+        let flag = |k: &str| match &body[k] {
+            Value::Null => Ok(None),
+            Value::Bool(b) => Ok(Some(*b)),
+            _ => Err(ApiError(400, k.into())),
+        };
+        let (login, close, min) = (flag("openAtLogin")?, flag("closeToTray")?, flag("minimizeToTray")?);
+        if let Some(s) = start {
+            db::set_meta(&self.db(), "login_start", &s)?;
+        }
+        if let Some(on) = login {
+            self.set_login_item_wanted(on);
+        }
+        for (k, v) in [("close_to_tray", close), ("minimize_to_tray", min)] {
+            if let Some(on) = v {
+                db::set_meta(&self.db(), k, if on { "on" } else { "off" })?;
+            }
+        }
+        Ok(json!({ "ok": true }))
+    }
+
     /// POST /api/cloud/login → {url} to open in the browser; /callback {url} with the deep link; /logout;
     /// /call {device, method, path, body} → the other machine's reply. Local only: handle_remote never reaches these.
     fn cloud_route(&self, method: &str, what: &str, body: &Value) -> ApiResult {
@@ -355,6 +410,8 @@ impl Hangar {
             ("POST", "accounts") => return self.add_account(&parse()?),
             ("PATCH", "account") => return self.update_account(&parse()?),
             ("DELETE", "account") => return self.remove_account(&parse()?),
+            ("GET", "app") => return Ok(self.app_settings()),
+            ("PATCH", "app") => return self.set_app_settings(&parse()?),
             ("GET", "machine") => return Ok(json!({ "name": sysinfo::System::host_name(), "os": std::env::consts::OS })),
             ("GET", "cloud") if id.is_empty() => return Ok(self.cloud().map_or_else(|| json!({ "link": { "state": "off" } }), |c| c.status())),
             (_, "cloud") => return self.cloud_route(method, id, &parse()?),
