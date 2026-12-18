@@ -218,6 +218,21 @@ test("where hc shows the shell in front, claude resuming the session under it co
   assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json, { restored: [{ terminal: "t1", session: s.id }], failed: [] });
 });
 
+// A claude that can't find the session starts with --resume and quits at once: seen up for a moment, not restored.
+test("a claude that resumes and quits at once is reported as not restored", async () => {
+  const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
+  const trigger = path.join(w.root, "sent.json");
+  const code = `const fs = require("node:fs"); const t = setInterval(() => { if (!fs.existsSync(${JSON.stringify(trigger)})) return; clearInterval(t);
+    const id = JSON.parse(fs.readFileSync(${JSON.stringify(trigger)}, "utf8"))[1];
+    require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 300)", "--", "--resume", id], { stdio: "ignore" }); }, 100); setTimeout(() => {}, 600e3);`;
+  const shell = spawn(process.execPath, ["-e", code], { stdio: "ignore" });
+  w.children.push(shell);
+  setTerms([]);
+  srv = await start({ HANGAR_HC_CHILDREN: "1" });
+  setTerms([{ address: "t1", pid: shell.pid, fg: shell.pid, sendLandsIn: { pid: shell.pid, argv: ["pwsh.exe"] }, sendTrigger: trigger, labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json.failed, [{ terminal: "t1", session: s.id, error: "the session didn't start in the terminal" }]);
+});
+
 // The resume helper takes the session's id too, but it can start and claude still fail (seen with a claude that
 // couldn't run): only claude resuming the session counts.
 test("a resume helper whose claude never starts is reported as not restored", async () => {
