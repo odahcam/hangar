@@ -349,7 +349,8 @@ impl Hangar {
         let end = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             let running = self.live_sessions().remove(id).is_some_and(|l| claude_terminals(&[(id.to_string(), l.pid)], &[shell]).contains_key(&shell));
-            if running {
+            // On Windows, the resume helper (or the claude it starts) under the shell, before claude notes itself.
+            if running || (under_shell() && proc::descendant_with(shell, id)) {
                 return Ok(());
             }
             let now = term(bin, addr);

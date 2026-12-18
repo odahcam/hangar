@@ -167,8 +167,19 @@ pub fn parents() -> Vec<(u32, u32)> {
 
 /// The name of a process running under `pid` (a child, or a child's child), if any; a console host doesn't count.
 pub fn descendant(pid: u32) -> Option<String> {
+    descendants(pid, false).into_iter().next().map(|(name, _)| name)
+}
+
+/// Whether a process running under `pid` has `word` among its arguments.
+pub fn descendant_with(pid: u32, word: &str) -> bool {
+    descendants(pid, true).iter().any(|(_, args)| args.iter().any(|a| a == word))
+}
+
+/// The processes running under `pid` but console hosts: name and, with `cmd`, arguments.
+fn descendants(pid: u32, cmd: bool) -> Vec<(String, Vec<String>)> {
     let mut sys = System::new();
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new());
+    let kind = if cmd { ProcessRefreshKind::new().with_cmd(sysinfo::UpdateKind::Always) } else { ProcessRefreshKind::new() };
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     let procs = sys.processes();
     let under = |mut p: u32| {
         for _ in 0..64 {
@@ -183,8 +194,8 @@ pub fn descendant(pid: u32) -> Option<String> {
     procs
         .iter()
         .filter(|(p, x)| under(p.as_u32()) && !x.name().to_string_lossy().eq_ignore_ascii_case("conhost.exe"))
-        .map(|(_, x)| x.name().to_string_lossy().into_owned())
-        .next()
+        .map(|(_, x)| (x.name().to_string_lossy().into_owned(), x.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect()))
+        .collect()
 }
 
 /// (total RAM, swap in use), in MB.

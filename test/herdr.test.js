@@ -200,6 +200,21 @@ test("where hc shows the shell in front while a program runs, a shell running on
   assert.equal(sends().length, 0);
 });
 
+// On Windows, before claude notes itself (sessions/<pid>.json), the resume helper under the shell carries the id.
+test("where hc shows the shell in front, the resume helper running under it with the session's id counts as restored", async () => {
+  const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
+  const trigger = path.join(w.root, "sent.json");
+  // The shell's stand-in: once the line is sent, it starts the "helper" with the line's words as its arguments.
+  const code = `const fs = require("node:fs"); const t = setInterval(() => { if (!fs.existsSync(${JSON.stringify(trigger)})) return; clearInterval(t);
+    require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30e3)", ...JSON.parse(fs.readFileSync(${JSON.stringify(trigger)}, "utf8"))], { stdio: "ignore" }); }, 100); setTimeout(() => {}, 600e3);`;
+  const shell = spawn(process.execPath, ["-e", code], { stdio: "ignore" });
+  w.children.push(shell);
+  setTerms([]);
+  srv = await start({ HANGAR_HC_CHILDREN: "1" });
+  setTerms([{ address: "t1", pid: shell.pid, fg: shell.pid, sendLandsIn: { pid: shell.pid, argv: ["pwsh.exe"] }, sendTrigger: trigger, labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json, { restored: [{ terminal: "t1", session: s.id }], failed: [] });
+});
+
 // On Windows hc reports the shell in front even while claude runs: the session running under the terminal counts.
 test("a session that runs under the terminal while hc shows the shell in front counts as restored", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
