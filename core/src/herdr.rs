@@ -174,24 +174,6 @@ fn claude_terminals(claude_pids: &[(String, u32)], term_pids: &[u32]) -> HashMap
     out
 }
 
-/// After session `id`'s resume line was sent into terminal `addr`'s shell (`shell` its pid): Ok once the program in
-/// front carries the session's id (the resume helper takes it, the claude it becomes runs --resume with it); an error
-/// naming the program that got the line instead, or saying nothing started. A program's name won't do: a claude or a
-/// node REPL the person had just opened would take the line as its input. It tells a line that went elsewhere from one
-/// that worked; it can't take it back.
-fn landed(bin: &str, addr: &str, shell: u32, id: &str) -> Result<(), String> {
-    let end = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let now = term(bin, addr);
-        match now.as_ref().and_then(|n| n.fg_pid.map(|p| (p, n))) {
-            Some((p, n)) if p != shell && n.fg_argv.iter().any(|a| a == id) => return Ok(()),
-            Some((p, n)) if p != shell => return Err(format!("the line went to {}, not the shell", n.fg_name)),
-            _ if std::time::Instant::now() >= end => return Err("the session didn't start in the terminal".into()),
-            _ => std::thread::sleep(Duration::from_millis(250)),
-        }
-    }
-}
-
 /// POSIX shells and PowerShell; anything else isn't typed into.
 fn shell_line(shell: &str, cwd: &str, argv: &[String]) -> Option<String> {
     let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell).trim_start_matches('-').trim_end_matches(".exe").to_ascii_lowercase();
@@ -336,7 +318,30 @@ impl Hangar {
         if !o.ok {
             return Err(o.err.trim().to_string());
         }
-        landed(bin, &t.addr, t.pid, &id)
+        self.landed(bin, &t.addr, t.pid, &id)
+    }
+
+    /// After session `id`'s resume line was sent into terminal `addr`'s shell (`shell` its pid): Ok once the session
+    /// runs in that terminal, either as the program in front carrying its id (the resume helper takes it, the claude it
+    /// becomes runs --resume with it) or as a running claude of that id under the terminal's process (on Windows hc
+    /// reports the shell in front even while claude runs); an error naming the program that got the line instead, or
+    /// saying nothing started. A program's name won't do: a claude or a node REPL the person had just opened would take
+    /// the line as its input. It tells a line that went elsewhere from one that worked; it can't take it back.
+    fn landed(&self, bin: &str, addr: &str, shell: u32, id: &str) -> Result<(), String> {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let running = self.live_sessions().remove(id).is_some_and(|l| claude_terminals(&[(id.to_string(), l.pid)], &[shell]).contains_key(&shell));
+            if running {
+                return Ok(());
+            }
+            let now = term(bin, addr);
+            match now.as_ref().and_then(|n| n.fg_pid.map(|p| (p, n))) {
+                Some((p, n)) if p != shell && n.fg_argv.iter().any(|a| a == id) => return Ok(()),
+                Some((p, n)) if p != shell => return Err(format!("the line went to {}, not the shell", n.fg_name)),
+                _ if std::time::Instant::now() >= end => return Err("the session didn't start in the terminal".into()),
+                _ => std::thread::sleep(Duration::from_millis(250)),
+            }
+        }
     }
 
     /// herdr is an opener: the integration is on and hc answers. What hc said is kept a few seconds: every Resume and

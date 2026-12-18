@@ -27,5 +27,8 @@ else if (cmd === "label") {
   const words = [...(rest[0]?.split(/&& |; & /)[1] ?? "").matchAll(/'([^']*)'/g)].map((m) => m[1]);
   const to = t.sendLandsIn ?? { pid: 7777, argv: words.length ? words : ["hangar-resume"] };
   Object.assign(t, { fg: to.pid, fgName: to.argv[0].split(/[\\/]/).pop(), fgArgv: to.argv });
+  // sessionsDir: the session starts as a claude of the terminal's own pid (Claude Code's sessions/<pid>.json), as on
+  // Windows, where hc reports the shell in front even while claude runs.
+  if (t.sessionsDir) fs.writeFileSync(require("node:path").join(t.sessionsDir, `${t.pid}.json`), JSON.stringify({ pid: t.pid, sessionId: words[1] }));
   fs.writeFileSync(process.env.FAKE_HC, JSON.stringify(terms));
 } else process.exit(2);

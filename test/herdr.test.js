@@ -183,6 +183,17 @@ test("a line that went to another claude is reported as not restored; the sessio
   assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json, { restored: [{ terminal: "t1", session: s.id }], failed: [] });
 });
 
+// On Windows hc reports the shell in front even while claude runs: the session running under the terminal counts.
+test("a session that runs under the terminal while hc shows the shell in front counts as restored", async () => {
+  const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
+  setTerms([]);
+  srv = await start();
+  // The test runner stands for the terminal's process, alive; the session starts as a claude of that pid.
+  setTerms([{ address: "t1", pid: process.pid, fg: process.pid, sendLandsIn: { pid: process.pid, argv: ["pwsh.exe", "-NoExit"] },
+    sessionsDir: path.join(w.claude, "sessions"), labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json, { restored: [{ terminal: "t1", session: s.id }], failed: [] });
+});
+
 test("restoring only when asked: the background pass leaves a recovered terminal to the button", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
   setTerms([]);
