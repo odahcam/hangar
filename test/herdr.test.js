@@ -4,6 +4,7 @@ const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { spawn } = require("node:child_process");
 const { BIN, RESUME, makeWorld, addSession, addLive, calls, startServer, cleanup, waitFor } = require("./helpers");
 
 let w, srv, hcFile;
@@ -183,13 +184,32 @@ test("a line that went to another claude is reported as not restored; the sessio
   assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json, { restored: [{ terminal: "t1", session: s.id }], failed: [] });
 });
 
+// On Windows hc reports the shell in front even while a program runs in it: what runs under the shell is looked at
+// (HANGAR_HC_CHILDREN does it here). A shell running ssh, python or a password prompt isn't at its prompt.
+test("where hc shows the shell in front while a program runs, a shell running one isn't typed into", async () => {
+  const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
+  // The terminal's shell, with a program running under it.
+  const shell = spawn(process.execPath, ["-e", "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30e3)'], { stdio: 'ignore' }); setTimeout(() => {}, 600e3)"], { stdio: "ignore" });
+  w.children.push(shell);
+  setTerms([]);
+  srv = await start({ HANGAR_HC_CHILDREN: "1" });
+  setTerms([{ address: "t1", pid: shell.pid, fg: shell.pid, labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  await waitFor(() => (srv.api("GET", "/api/herdr").then((r) => r.json.available)));
+  assert.deepEqual((await srv.api("GET", "/api/herdr")).json.restorable, []);
+  assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json, { restored: [], failed: [] });
+  assert.equal(sends().length, 0);
+});
+
 // On Windows hc reports the shell in front even while claude runs: the session running under the terminal counts.
 test("a session that runs under the terminal while hc shows the shell in front counts as restored", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
   setTerms([]);
   srv = await start();
-  // The test runner stands for the terminal's process, alive; the session starts as a claude of that pid.
-  setTerms([{ address: "t1", pid: process.pid, fg: process.pid, sendLandsIn: { pid: process.pid, argv: ["pwsh.exe", "-NoExit"] },
+  // A lone process stands for the terminal's shell, alive with nothing under it (on Windows what runs under it is looked
+  // at); the session starts as a claude of that pid.
+  const shell = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600e3)"], { stdio: "ignore" });
+  w.children.push(shell);
+  setTerms([{ address: "t1", pid: shell.pid, fg: shell.pid, sendLandsIn: { pid: shell.pid, argv: ["pwsh.exe", "-NoExit"] },
     sessionsDir: path.join(w.claude, "sessions"), labels: { [SESSION]: s.id, [PID]: "1" } }]);
   assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json, { restored: [{ terminal: "t1", session: s.id }], failed: [] });
 });

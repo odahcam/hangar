@@ -40,7 +40,17 @@ pub(crate) struct Term {
     pub fg_name: String,
     /// The foreground process's command line.
     pub fg_argv: Vec<String>,
+    /// On Windows, a program running under the terminal's shell (see under_shell): hc reports the shell in front there
+    /// even while a program runs, so the foreground doesn't say whether the shell is at its prompt.
+    pub child: Option<String>,
     labels: HashMap<String, String>,
+}
+
+/// Whether the foreground can't tell the shell's prompt from a program it runs, as with hc on Windows; then what runs
+/// under the shell is looked at instead. HANGAR_HC_CHILDREN does it elsewhere in a debug build, for the tests. Not on
+/// macOS and Linux: a prompt's own helpers (gitstatusd) run under the shell while it waits.
+fn under_shell() -> bool {
+    cfg!(windows) || (cfg!(debug_assertions) && std::env::var_os("HANGAR_HC_CHILDREN").is_some())
 }
 
 impl Term {
@@ -50,9 +60,13 @@ impl Term {
     fn noted_session(&self) -> Option<&str> {
         self.label(SESSION)
     }
+    /// The terminal's own shell sits at its prompt: in front, with nothing running under it (where that is looked at).
+    fn at_prompt(&self) -> bool {
+        self.fg_pid == Some(self.pid) && self.child.is_none()
+    }
     /// Its noted claude was lost with the terminal's program and the new shell is at its prompt.
     fn recovered(&self) -> bool {
-        self.noted_session().is_some() && self.label(PID) != Some(&self.pid.to_string()) && self.fg_pid == Some(self.pid)
+        self.noted_session().is_some() && self.label(PID) != Some(&self.pid.to_string()) && self.at_prompt()
     }
 }
 
@@ -98,9 +112,13 @@ fn json_of(bin: &str, args: &[&str]) -> Option<Value> {
 pub(crate) fn term(bin: &str, addr: &str) -> Option<Term> {
     let g = json_of(bin, &["get", addr, "--json"]).filter(|g| g["state"] == "live")?;
     let labels = g["labels"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
+    let pid = g["pid"].as_u64()? as u32;
+    // Another machine's terminal: its processes aren't here.
+    let local = !addr.contains('/');
     Some(Term {
         addr: g["address"].as_str()?.to_string(),
-        pid: g["pid"].as_u64()? as u32,
+        pid,
+        child: if under_shell() && local { proc::descendant(pid) } else { None },
         fg_pid: g["foreground"]["pid"].as_u64().map(|p| p as u32),
         fg_name: g["foreground"]["name"].as_str().unwrap_or("").to_string(),
         fg_argv: g["foreground"]["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect(),
@@ -308,7 +326,7 @@ impl Hangar {
         let line = shell_line(&t.fg_name, &cwd, &argv).ok_or_else(|| format!("unsupported shell {}", t.fg_name))?;
         // The lookups above take a while: a program the person opened in that shell meanwhile (ssh, an editor, a
         // password prompt) must not get the line.
-        if !term(bin, &t.addr).is_some_and(|n| n.pid == t.pid && n.fg_pid == Some(t.pid)) {
+        if !term(bin, &t.addr).is_some_and(|n| n.pid == t.pid && n.at_prompt()) {
             return Err("the shell is no longer at its prompt".into());
         }
         // Still a race: hc send holds the line while the person types a draft, then submits it to whatever runs by then,
@@ -338,7 +356,13 @@ impl Hangar {
             match now.as_ref().and_then(|n| n.fg_pid.map(|p| (p, n))) {
                 Some((p, n)) if p != shell && n.fg_argv.iter().any(|a| a == id) => return Ok(()),
                 Some((p, n)) if p != shell => return Err(format!("the line went to {}, not the shell", n.fg_name)),
-                _ if std::time::Instant::now() >= end => return Err("the session didn't start in the terminal".into()),
+                // On Windows the program under the shell is the one that got it, if any.
+                _ if std::time::Instant::now() >= end => {
+                    return Err(match now.and_then(|n| n.child) {
+                        Some(c) => format!("the line went to {c}, not the shell"),
+                        None => "the session didn't start in the terminal".into(),
+                    })
+                }
                 _ => std::thread::sleep(Duration::from_millis(250)),
             }
         }
@@ -617,7 +641,7 @@ mod tests {
     use super::*;
 
     fn term(pid: u32, fg: u32, labels: &[(&str, &str)]) -> Term {
-        Term { addr: "t1".into(), pid, fg_pid: Some(fg), fg_name: "zsh".into(), fg_argv: vec!["zsh".into()], labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
+        Term { addr: "t1".into(), pid, fg_pid: Some(fg), fg_name: "zsh".into(), fg_argv: vec!["zsh".into()], child: None, labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
     }
 
     #[test]
@@ -625,6 +649,8 @@ mod tests {
         let id = "0b0e7c1a-1111-4222-8333-944445555666";
         assert!(term(20, 20, &[(SESSION, id), (PID, "10")]).recovered());
         assert!(!term(10, 10, &[(SESSION, id), (PID, "10")]).recovered(), "claude exited; same terminal program");
+        let busy = Term { child: Some("ssh.exe".into()), ..term(20, 20, &[(SESSION, id), (PID, "10")]) };
+        assert!(!busy.recovered(), "the shell in front but a program running under it (hc on Windows)");
         assert!(!term(20, 21, &[(SESSION, id), (PID, "10")]).recovered(), "something else runs in the new shell");
         assert!(!term(20, 20, &[(PID, "10")]).recovered());
         assert!(!term(20, 20, &[(SESSION, ""), (PID, "10")]).recovered());

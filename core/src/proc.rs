@@ -165,6 +165,28 @@ pub fn parents() -> Vec<(u32, u32)> {
     sys.processes().iter().filter_map(|(pid, p)| Some((pid.as_u32(), p.parent()?.as_u32()))).collect()
 }
 
+/// The name of a process running under `pid` (a child, or a child's child), if any; a console host doesn't count.
+pub fn descendant(pid: u32) -> Option<String> {
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new());
+    let procs = sys.processes();
+    let under = |mut p: u32| {
+        for _ in 0..64 {
+            match procs.get(&Pid::from_u32(p)).and_then(|x| x.parent()) {
+                Some(q) if q.as_u32() == pid => return true,
+                Some(q) if q.as_u32() != p => p = q.as_u32(),
+                _ => return false,
+            }
+        }
+        false
+    };
+    procs
+        .iter()
+        .filter(|(p, x)| under(p.as_u32()) && !x.name().to_string_lossy().eq_ignore_ascii_case("conhost.exe"))
+        .map(|(_, x)| x.name().to_string_lossy().into_owned())
+        .next()
+}
+
 /// (total RAM, swap in use), in MB.
 pub fn memory_totals() -> (f64, f64) {
     let mut sys = System::new();
