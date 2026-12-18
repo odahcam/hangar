@@ -171,6 +171,18 @@ test("a line that went to another program, opened while hc held it, is reported 
   assert.equal(sends().length, 1);
 });
 
+// Another claude (or a node REPL) the person had opened takes the line as its input: by name alone it would pass for
+// the session coming back. Only a program carrying the session's id counts.
+test("a line that went to another claude is reported as not restored; the session's own claude counts", async () => {
+  const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
+  setTerms([]);
+  srv = await start();
+  setTerms([{ address: "t1", pid: 4242, fg: 4242, sendLandsIn: { pid: 6000, argv: ["/u/.local/bin/claude"] }, labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json.failed, [{ terminal: "t1", session: s.id, error: "the line went to claude, not the shell" }]);
+  setTerms([{ address: "t1", pid: 4343, fg: 4343, sendLandsIn: { pid: 6001, argv: ["/u/.local/bin/claude", "--resume", s.id] }, labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json, { restored: [{ terminal: "t1", session: s.id }], failed: [] });
+});
+
 test("restoring only when asked: the background pass leaves a recovered terminal to the button", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
   setTerms([]);

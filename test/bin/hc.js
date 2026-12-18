@@ -22,7 +22,10 @@ else if (cmd === "label") {
 } else if (cmd === "send") {
   // What runs once the line is submitted: the resume helper, unless sendLandsIn ({ pid, argv }) says the person had
   // opened another program meanwhile (hc send holds the line while they type, then submits it to whatever runs).
-  const to = t.sendLandsIn ?? { pid: 7777, argv: [rest[0]?.match(/'([^']*hangar-resume[^']*)'/)?.[1] ?? "hangar-resume"] };
+  // By default the helper, with the line's words after the cd: "&& " for a POSIX shell, "; & " for PowerShell (its
+  // path, the session id, --config).
+  const words = [...(rest[0]?.split(/&& |; & /)[1] ?? "").matchAll(/'([^']*)'/g)].map((m) => m[1]);
+  const to = t.sendLandsIn ?? { pid: 7777, argv: words.length ? words : ["hangar-resume"] };
   Object.assign(t, { fg: to.pid, fgName: to.argv[0].split(/[\\/]/).pop(), fgArgv: to.argv });
   fs.writeFileSync(process.env.FAKE_HC, JSON.stringify(terms));
 } else process.exit(2);
