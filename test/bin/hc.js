@@ -22,10 +22,10 @@ else if (cmd === "label") {
 } else if (cmd === "send") {
   // What runs once the line is submitted: the resume helper, unless sendLandsIn ({ pid, argv }) says the person had
   // opened another program meanwhile (hc send holds the line while they type, then submits it to whatever runs).
-  // By default the helper, with the line's words after the cd: "&& " for a POSIX shell, "; & " for PowerShell (its
-  // path, the session id, --config).
+  // The line's words after the cd: "&& " for a POSIX shell, "; & " for PowerShell (the helper's path, the session id,
+  // --config). By default the helper became the session's claude.
   const words = [...(rest[0]?.split(/&& |; & /)[1] ?? "").matchAll(/'([^']*)'/g)].map((m) => m[1]);
-  const to = t.sendLandsIn ?? { pid: 7777, argv: words.length ? words : ["hangar-resume"] };
+  const to = t.sendLandsIn === "helper" ? { pid: 7777, argv: words } : t.sendLandsIn ?? { pid: 7777, argv: ["claude", "--resume", words[1]] };
   Object.assign(t, { fg: to.pid, fgName: to.argv[0].split(/[\\/]/).pop(), fgArgv: to.argv });
   // sessionsDir: the session starts as a claude of the terminal's own pid (Claude Code's sessions/<pid>.json), as on
   // Windows, where hc reports the shell in front even while claude runs.

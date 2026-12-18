@@ -170,9 +170,9 @@ pub fn descendant(pid: u32) -> Option<String> {
     descendants(pid, false).into_iter().next().map(|(name, _)| name)
 }
 
-/// Whether a process running under `pid` has `word` among its arguments.
-pub fn descendant_with(pid: u32, word: &str) -> bool {
-    descendants(pid, true).iter().any(|(_, args)| args.iter().any(|a| a == word))
+/// The arguments of each process running under `pid`.
+pub fn descendant_args(pid: u32) -> Vec<Vec<String>> {
+    descendants(pid, true).into_iter().map(|(_, args)| args).collect()
 }
 
 /// The processes running under `pid` but console hosts: name and, with `cmd`, arguments.

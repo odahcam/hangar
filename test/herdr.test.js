@@ -200,19 +200,32 @@ test("where hc shows the shell in front while a program runs, a shell running on
   assert.equal(sends().length, 0);
 });
 
-// On Windows, before claude notes itself (sessions/<pid>.json), the resume helper under the shell carries the id.
-test("where hc shows the shell in front, the resume helper running under it with the session's id counts as restored", async () => {
+// On Windows, before claude notes itself (sessions/<pid>.json), the claude the helper starts under the shell runs
+// --resume with the session's id.
+test("where hc shows the shell in front, claude resuming the session under it counts as restored", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
   const trigger = path.join(w.root, "sent.json");
-  // The shell's stand-in: once the line is sent, it starts the "helper" with the line's words as its arguments.
+  // The shell's stand-in: once the line is sent, it starts "claude --resume <id>" under itself (the id is the line's
+  // second word, after the helper's path).
   const code = `const fs = require("node:fs"); const t = setInterval(() => { if (!fs.existsSync(${JSON.stringify(trigger)})) return; clearInterval(t);
-    require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30e3)", ...JSON.parse(fs.readFileSync(${JSON.stringify(trigger)}, "utf8"))], { stdio: "ignore" }); }, 100); setTimeout(() => {}, 600e3);`;
+    const id = JSON.parse(fs.readFileSync(${JSON.stringify(trigger)}, "utf8"))[1];
+    require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30e3)", "--", "--resume", id], { stdio: "ignore" }); }, 100); setTimeout(() => {}, 600e3);`;
   const shell = spawn(process.execPath, ["-e", code], { stdio: "ignore" });
   w.children.push(shell);
   setTerms([]);
   srv = await start({ HANGAR_HC_CHILDREN: "1" });
   setTerms([{ address: "t1", pid: shell.pid, fg: shell.pid, sendLandsIn: { pid: shell.pid, argv: ["pwsh.exe"] }, sendTrigger: trigger, labels: { [SESSION]: s.id, [PID]: "1" } }]);
   assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json, { restored: [{ terminal: "t1", session: s.id }], failed: [] });
+});
+
+// The resume helper takes the session's id too, but it can start and claude still fail (seen with a claude that
+// couldn't run): only claude resuming the session counts.
+test("a resume helper whose claude never starts is reported as not restored", async () => {
+  const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
+  setTerms([]);
+  srv = await start();
+  setTerms([{ address: "t1", pid: 4242, fg: 4242, sendLandsIn: "helper", labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json.failed, [{ terminal: "t1", session: s.id, error: "the session didn't start in the terminal" }]);
 });
 
 // On Windows hc reports the shell in front even while claude runs: the session running under the terminal counts.

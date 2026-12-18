@@ -340,26 +340,31 @@ impl Hangar {
     }
 
     /// After session `id`'s resume line was sent into terminal `addr`'s shell (`shell` its pid): Ok once the session
-    /// runs in that terminal, either as the program in front carrying its id (the resume helper takes it, the claude it
-    /// becomes runs --resume with it) or as a running claude of that id under the terminal's process (on Windows hc
-    /// reports the shell in front even while claude runs); an error naming the program that got the line instead, or
-    /// saying nothing started. A program's name won't do: a claude or a node REPL the person had just opened would take
-    /// the line as its input. It tells a line that went elsewhere from one that worked; it can't take it back.
+    /// runs in that terminal, as claude running --resume with its id: in front, or under the terminal's process (on
+    /// Windows hc reports the shell in front even while claude runs), or noted as running there. The resume helper,
+    /// which takes the id too, is waited past: it can start and claude still fail. An error names the program that got
+    /// the line instead, or says the session didn't start. A program's name won't do: a claude or a node REPL the
+    /// person had just opened would take the line as its input. It tells a line that went elsewhere from one that
+    /// worked; it can't take it back.
     fn landed(&self, bin: &str, addr: &str, shell: u32, id: &str) -> Result<(), String> {
+        let resumes = |args: &[String]| args.windows(2).any(|w| w[0] == "--resume" && w[1] == id);
         let end = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             let running = self.live_sessions().remove(id).is_some_and(|l| claude_terminals(&[(id.to_string(), l.pid)], &[shell]).contains_key(&shell));
-            // On Windows, the resume helper (or the claude it starts) under the shell, before claude notes itself.
-            if running || (under_shell() && proc::descendant_with(shell, id)) {
+            if running || (under_shell() && proc::descendant_args(shell).iter().any(|a| resumes(a))) {
                 return Ok(());
             }
             let now = term(bin, addr);
             match now.as_ref().and_then(|n| n.fg_pid.map(|p| (p, n))) {
-                Some((p, n)) if p != shell && n.fg_argv.iter().any(|a| a == id) => return Ok(()),
+                Some((p, n)) if p != shell && resumes(&n.fg_argv) => return Ok(()),
+                // The resume helper on its way to claude.
+                Some((p, n)) if p != shell && n.fg_argv.iter().any(|a| a == id) && std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(250)),
+                Some((p, n)) if p != shell && n.fg_argv.iter().any(|a| a == id) => return Err("the session didn't start in the terminal".into()),
                 Some((p, n)) if p != shell => return Err(format!("the line went to {}, not the shell", n.fg_name)),
                 // On Windows the program under the shell is the one that got it, if any.
                 _ if std::time::Instant::now() >= end => {
-                    return Err(match now.and_then(|n| n.child) {
+                    let helper = under_shell() && proc::descendant_args(shell).iter().any(|a| a.iter().any(|w| w == id));
+                    return Err(match now.and_then(|n| n.child).filter(|_| !helper) {
                         Some(c) => format!("the line went to {c}, not the shell"),
                         None => "the session didn't start in the terminal".into(),
                     })
