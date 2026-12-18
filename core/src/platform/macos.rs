@@ -18,14 +18,17 @@ pub struct MacOs;
 static OSASCRIPT: LazyLock<String> = LazyLock::new(|| std::env::var("HANGAR_OSASCRIPT").unwrap_or_else(|_| "osascript".into()));
 const T: Duration = Duration::from_secs(8);
 
+// This script and tab_script ask first whether Terminal runs: telling a stopped Terminal would start it.
 // Inside a Terminal tell block `tab` means Terminal's tab class, so the separator is spelled out.
 const TABS_SCRIPT: &str = r#"set out to ""
 set sep to ASCII character 9
+if application "Terminal" is running then
 tell application "Terminal" to repeat with w in windows
 repeat with t in tabs of w
 set out to out & (tty of t) & sep & (busy of t) & sep & (custom title of t) & linefeed
 end repeat
 end repeat
+end if
 return out"#;
 
 fn as_string(s: &str) -> String {
@@ -124,7 +127,7 @@ fn posix_typable(s: &str) -> bool {
 
 fn tab_script(tty: &str, body: &str) -> String {
     format!(
-        "tell application \"Terminal\"\nrepeat with w in windows\nrepeat with t in tabs of w\nif tty of t is {} then\n{body}\nreturn \"ok\"\nend if\nend repeat\nend repeat\nend tell\nreturn \"missing\"",
+        "if application \"Terminal\" is running then\ntell application \"Terminal\"\nrepeat with w in windows\nrepeat with t in tabs of w\nif tty of t is {} then\n{body}\nreturn \"ok\"\nend if\nend repeat\nend repeat\nend tell\nend if\nreturn \"missing\"",
         as_string(&format!("/dev/{tty}"))
     )
 }
@@ -356,6 +359,30 @@ mod tests {
         assert!(!sym.is_null());
         let f: unsafe extern "C" fn(libc::pid_t) -> libc::pid_t = unsafe { std::mem::transmute(sym) };
         unsafe { f(pid) }
+    }
+
+    /// With the real osascript. Where Terminal is open (a developer's machine) the scripts are only compiled.
+    #[test]
+    fn looking_through_tabs_never_starts_terminal() {
+        let running = || Command::new("pgrep").args(["-x", "Terminal"]).output().unwrap().status.success();
+        let compiled = std::env::temp_dir().join(format!("hangar-tabs-{}.scpt", std::process::id()));
+        let closed = !running();
+        for (script, none) in [
+            (TABS_SCRIPT.to_string(), ""),
+            (tab_script("ttynone", "set selected of t to true\nset index of w to 1\nactivate"), "missing"),
+            (tab_script("ttynone", "do script \"exit\" in t"), "missing"),
+            (tab_script("ttynone", "if busy of t is false then do script \"exit\" in t"), "missing"),
+        ] {
+            let o = Command::new("osacompile").arg("-o").arg(&compiled).args(["-e", &script]).output().unwrap();
+            assert!(o.status.success(), "{script}\n{}", String::from_utf8_lossy(&o.stderr));
+            if closed {
+                let o = run("osascript", &["-e", &script], T);
+                assert!(o.ok, "{script}\n{}", o.err);
+                assert_eq!(o.out.trim(), none);
+                assert!(!running(), "started by\n{script}");
+            }
+        }
+        let _ = std::fs::remove_file(compiled);
     }
 
     #[test]

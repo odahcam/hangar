@@ -130,6 +130,12 @@ fn space_key(id: &str) -> String {
     format!("herdr_space:{id}")
 }
 
+/// Whether one of these spaces' tabs has terminal `addr` in a pane.
+fn has_pane(spaces: &[Value], addr: &str) -> bool {
+    let tabs = spaces.iter().flat_map(|s| s["tabs"].as_array().into_iter().flatten());
+    tabs.flat_map(|t| t["terminals"].as_array().into_iter().flatten()).any(|t| t["terminal"] == addr)
+}
+
 /// What herdr-app said went wrong: it answers on stdout, as JSON ({ "error": ... }).
 fn herdr_app_error(o: &proc::Output) -> String {
     let said = serde_json::from_str::<Value>(o.out.trim()).ok().and_then(|v| v["error"].as_str().map(String::from));
@@ -458,12 +464,15 @@ impl Hangar {
         if o.ok { Ok(()) } else { Err(o.err.trim().to_string()) }
     }
 
-    /// The herdr terminal session `id` is running in, shown; None when it runs in none.
+    /// The herdr terminal session `id` is running in, shown: its pane focused or, without one, over the tab
+    /// (docs/decisions.md). The window is asked which first: for a terminal without a pane agent.focus may answer ok and
+    /// show nothing. None when it runs in none.
     pub(crate) fn herdr_focus(&self, id: &str) -> Option<ApiResult> {
         let bin = self.hc()?;
         let t = terminals(&bin)?.into_iter().find(|t| t.noted_session() == Some(id) && t.label(PID) == Some(&t.pid.to_string()))?;
         let app = self.herdr_app()?;
-        let o = run(&app, &["do", "agent.focus", "--terminal", &t.addr], HC_WAIT);
+        let show = if has_pane(&self.herdr_spaces().1.unwrap_or_default(), &t.addr) { "agent.focus" } else { "terminal.peek" };
+        let o = run(&app, &["do", show, "--terminal", &t.addr], HC_WAIT);
         // Without the window app there's no window to show it in.
         if o.missing {
             return None;
@@ -571,6 +580,15 @@ mod tests {
         assert!(!term(20, 21, &[(SESSION, id), (PID, "10")]).recovered(), "something else runs in the new shell");
         assert!(!term(20, 20, &[(PID, "10")]).recovered());
         assert!(!term(20, 20, &[(SESSION, ""), (PID, "10")]).recovered());
+    }
+
+    #[test]
+    fn a_pane_is_found_in_any_tab_of_any_space_by_its_whole_address() {
+        let spaces = [json!({}), json!({ "tabs": [] }), json!({ "tabs": [{ "terminals": [] }, { "terminals": [{ "terminal": "t1" }, { "terminal": "t42" }] }] })];
+        assert!(has_pane(&spaces, "t1"));
+        assert!(has_pane(&spaces, "t42"));
+        assert!(!has_pane(&spaces, "t4"));
+        assert!(!has_pane(&[], "t1"));
     }
 
     #[test]
