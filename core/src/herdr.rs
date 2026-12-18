@@ -2,8 +2,12 @@
 // replaces a lost program with a fresh shell and never reruns it, so Hangar keeps a note on each terminal, in hc labels:
 // the session running in it (hangar.session) and the terminal's pid at the time (hangar.pid). A recovered terminal has
 // a new pid; one whose claude just exited keeps its pid, and its note is dropped. A recovered terminal whose shell sits
-// at its prompt gets the session's resume line typed into it, in the same pane: on every tick (so after a reboot, once
-// Hangar is up), from the global button and `Hangar --restore`, and from the session's own Resume.
+// at its prompt gets the session's resume line typed into it, in the same pane: on the tick, from the global button
+// and `Hangar --restore`, and from the session's own Resume.
+// The tick restores on its own only for a while after Hangar starts from the login item, when the computer has just
+// started and nobody is typing into a shell yet, or with Settings' restoring on its own (off by default). The line is
+// typed with `hc send`, which waits for a draft the person is typing and then submits it to whatever runs in the
+// terminal by then: a tick while someone works could put it into a program they just opened (ssh, a password prompt).
 // Settings (in meta): the integration on or off (off drops the notes and leaves Resume opening a tab), restoring on
 // the tick or only when asked, and the hc to call.
 use crate::{db, proc};
@@ -22,6 +26,8 @@ const HC_WAIT: Duration = Duration::from_secs(10);
 const ON: &str = "herdr_on";
 const AUTO: &str = "herdr_auto";
 const HC_PATH: &str = "herdr_hc";
+/// How long after a start from the login item the tick restores on its own.
+const LOGIN_RESTORE: Duration = Duration::from_secs(10 * 60);
 
 /// The notes were dropped since the integration went off; the tick drops them once, then leaves hc alone.
 static FORGOTTEN: AtomicBool = AtomicBool::new(false);
@@ -49,7 +55,7 @@ impl Term {
 }
 
 /// hc to call: HANGAR_HC (empty: off), else the path set in Settings, else where hc installs itself (a GUI app's PATH
-/// doesn't reach ~/.local/bin), else the PATH. A test world (no discovery) leaves the user's hc alone unless one is named.
+/// doesn't reach ~/.local/bin), else the PATH's absolute entries (see open::on_path). A test world (no discovery) leaves the user's hc alone unless one is named.
 pub(crate) fn hc(discover: bool, custom: Option<String>) -> Option<String> {
     if let Some(v) = std::env::var_os("HANGAR_HC") {
         return Some(v.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
@@ -60,8 +66,12 @@ pub(crate) fn hc(discover: bool, custom: Option<String>) -> Option<String> {
     if !discover {
         return None;
     }
-    let installed = crate::home().join(".local/bin/hc");
-    Some(if installed.exists() { installed.to_string_lossy().into_owned() } else { "hc".into() })
+    let exe = if cfg!(windows) { "hc.exe" } else { "hc" };
+    let installed = crate::home().join(".local/bin").join(exe);
+    if installed.exists() {
+        return Some(installed.to_string_lossy().into_owned());
+    }
+    crate::open::on_path(exe)
 }
 
 /// hc as the user, not as the terminal Hangar may have been started from: with that terminal's identity, `send` wraps
@@ -188,8 +198,19 @@ impl Hangar {
     pub(crate) fn herdr_hc_path(&self) -> Option<String> {
         self.herdr_meta(HC_PATH).filter(|p| !p.is_empty())
     }
+    /// Settings' restoring on its own: off unless turned on.
     fn herdr_auto(&self) -> bool {
-        self.herdr_meta(AUTO).as_deref() != Some("0")
+        self.herdr_meta(AUTO).as_deref() == Some("1")
+    }
+    /// Started by the login item: the tick restores on its own for LOGIN_RESTORE from now (HANGAR_LOGIN_RESTORE_MS
+    /// paces it in a debug build, for the tests).
+    pub fn restore_after_login(&self) {
+        let window = std::env::var("HANGAR_LOGIN_RESTORE_MS").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| v.parse().ok()).map(Duration::from_millis);
+        *self.login_restore.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now() + window.unwrap_or(LOGIN_RESTORE));
+    }
+    /// Whether the tick restores on its own now: Settings say so, or Hangar started from the login item a moment ago.
+    fn restoring_on_its_own(&self) -> bool {
+        self.herdr_auto() || self.login_restore.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|until| std::time::Instant::now() < until)
     }
     /// hc whether or not the integration is on.
     fn hc_bin(&self) -> Option<String> {
@@ -221,7 +242,7 @@ impl Hangar {
         FORGOTTEN.store(false, Ordering::SeqCst);
         let Some(bin) = self.hc() else { return };
         let Some(terms) = terminals(&bin) else { return };
-        let auto = self.herdr_auto();
+        let auto = self.restoring_on_its_own();
         let live: Vec<(String, u32)> = self.live_sessions().into_iter().map(|(id, l)| (id, l.pid)).collect();
         let running = claude_terminals(&live, &terms.iter().map(|t| t.pid).collect::<Vec<_>>());
         for t in &terms {
@@ -490,7 +511,7 @@ impl Hangar {
         let terms = bin.as_deref().filter(|_| on).and_then(terminals);
         let restorable: Vec<Value> = terms.iter().flatten().filter(|t| t.recovered()).map(|t| json!({ "terminal": t.addr, "session": t.noted_session() })).collect();
         let auto = self.herdr_auto();
-        let restoring = !restorable.is_empty() && (auto || RESTORING.try_lock().is_err());
+        let restoring = !restorable.is_empty() && (self.restoring_on_its_own() || RESTORING.try_lock().is_err());
         json!({ "enabled": on, "auto": auto, "hcPath": self.herdr_meta(HC_PATH).unwrap_or_default(), "hc": bin,
             "available": terms.is_some(), "restorable": restorable, "restoring": restoring })
     }

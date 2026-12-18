@@ -66,6 +66,20 @@ test("on macOS iTerm2 gets a window typing the shell's line", { skip: !DARWIN },
   assert.ok(c.script.includes(JSON.stringify(`cd '/work/api' && exec '/bin/zsh' '-lic' ${q(zshLine(s))}`).slice(1, -1)), c.script);
 });
 
+// iTerm2 types into its default profile's shell, which may be fish whatever the login shell is: fish reads \' inside
+// single quotes as an escape, so a folder holding it would end the quote and run the rest.
+test("on macOS iTerm2 refuses a folder with ' \\ or !, which its profile's shell may not take quoted", { skip: !DARWIN }, async () => {
+  bundle("iTerm.app");
+  const sessions = ["/work/it's", "/work/a\\b", "/work/hi!"].map((cwd) => addSession(w, { cwd, turns: [{ user: "a" }] }));
+  srv = await startServer(w);
+  for (const s of sessions) {
+    const { cwd } = s;
+    const r = await resume(s, "zsh:iterm");
+    assert.deepEqual([r.status, r.json], [409, { error: "unsupported_path" }], cwd);
+  }
+  assert.ok(!calls(w, "osascript").some((c) => c.script.includes('tell application "iTerm"')), "nothing typed into iTerm2");
+});
+
 test("on macOS Ghostty is opened in the session's folder running the shell", { skip: !DARWIN }, async () => {
   const app = bundle("Ghostty.app");
   const s = addSession(w, { cwd: "/work/api", turns: [{ user: "a" }] });

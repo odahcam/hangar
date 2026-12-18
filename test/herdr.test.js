@@ -14,7 +14,9 @@ const SESSION = "hangar.session", PID = "hangar.pid";
 const setTerms = (terms) => fs.writeFileSync(hcFile, JSON.stringify(terms));
 const terms = () => JSON.parse(fs.readFileSync(hcFile, "utf8"));
 // The server types into hc's terminals from a thread of its own only when HANGAR_HC names one.
-const start = () => startServer(w, { HANGAR_HC: path.join(BIN, "hc.js"), FAKE_HC: hcFile, HC_TERMINAL_ID: "t99" });
+const start = (env = {}) => startServer(w, { HANGAR_HC: path.join(BIN, "hc.js"), FAKE_HC: hcFile, HC_TERMINAL_ID: "t99", ...env });
+// Started as the login item starts it, right after the computer starts (the app's --hidden).
+const startAtLogin = (env = {}) => start({ HANGAR_TEST_LOGIN: "1", ...env });
 const sends = () => calls(w, "hc").filter((c) => c.args[0] === "send");
 // The world's account isn't the default one: the line names it.
 const lineFor = (s) => `cd '${s.cwd}' && '${RESUME}' '${s.id}' '--config' '${w.claude}'`;
@@ -38,10 +40,11 @@ test("a terminal whose claude exited loses its note, and nothing is typed into i
   assert.equal(sends().length, 0);
 });
 
-test("a recovered terminal gets its session's resume line typed into its shell, once", async () => {
+test("started at login, a recovered terminal gets its session's resume line typed into its shell, once", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
   setTerms([{ address: "t1", pid: 4242, fg: 4242, labels: { [SESSION]: s.id, [PID]: "1" } }]);
-  srv = await start();
+  srv = await startAtLogin();
+  assert.equal((await srv.api("GET", "/api/herdr")).json.auto, false, "restored with Settings' restoring on its own off");
   await waitFor(() => sends().length);
   assert.deepEqual(sends()[0].args, ["send", "t1", lineFor(s)]);
   // The note now carries the new pid: a resume that didn't take leaves a shell that isn't typed into again.
@@ -78,13 +81,43 @@ test("Resume and the global restore type into the recovered terminal instead of 
   assert.equal(sends().length, 2);
 });
 
+// Opened by hand, someone may be typing into a shell: `hc send` would hold the line for their draft and then submit it
+// to whatever runs there by then. Restoring on its own waits for Settings to turn it on.
+test("opened by hand, a recovered terminal is left to the button unless Settings turn restoring on its own on", async () => {
+  const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
+  setTerms([{ address: "t1", pid: 4242, fg: 4242, labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  srv = await start();
+  const gets = () => calls(w, "hc").filter((c) => c.args[0] === "get").length;
+  const before = gets();
+  await waitFor(() => gets() > before, { timeout: 20000 });
+  assert.equal(sends().length, 0);
+  const st = (await srv.api("GET", "/api/herdr")).json;
+  assert.deepEqual([st.auto, st.restorable, st.restoring], [false, [{ terminal: "t1", session: s.id }], false]);
+  await srv.api("PATCH", "/api/herdr", { auto: true });
+  assert.equal((await srv.api("GET", "/api/herdr")).json.auto, true);
+  await waitFor(() => sends().length, { timeout: 20000 });
+  assert.deepEqual(sends().map((c) => c.args[2]), [lineFor(s)]);
+});
+
+test("started at login, restoring on its own ends after a while", async () => {
+  const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
+  setTerms([]);
+  srv = await startAtLogin({ HANGAR_LOGIN_RESTORE_MS: "1" });
+  setTerms([{ address: "t1", pid: 4242, fg: 4242, labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  const gets = () => calls(w, "hc").filter((c) => c.args[0] === "get").length;
+  const before = gets();
+  await waitFor(() => gets() > before, { timeout: 20000 });
+  assert.equal(sends().length, 0);
+  assert.equal((await srv.api("GET", "/api/herdr")).json.restoring, false);
+});
+
 // Restoring on its own is the same feature as the button (docs/decisions.md): with it on, what's recovered is said to be
 // on its way, not offered.
 test("with restoring on its own, the recovered terminals are said to be restoring, and none once restored", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
   // The shell isn't at its prompt yet: the background pass leaves it, as after a restart before the shell is up.
   setTerms([{ address: "t1", pid: 4242, fg: 5000, labels: { [SESSION]: s.id, [PID]: "1" } }]);
-  srv = await start();
+  srv = await startAtLogin();
   setTerms([{ address: "t1", pid: 4242, fg: 4242, labels: { [SESSION]: s.id, [PID]: "1" } }]);
   const st = (await srv.api("GET", "/api/herdr")).json;
   if (st.restorable.length) assert.equal(st.restoring, true);
