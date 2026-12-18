@@ -38,6 +38,8 @@ pub(crate) struct Term {
     /// The terminal's foreground process; equal to `pid` when its own shell sits at the prompt.
     pub fg_pid: Option<u32>,
     pub fg_name: String,
+    /// The foreground process's program, as it was started (argv[0]).
+    pub fg_program: String,
     labels: HashMap<String, String>,
 }
 
@@ -101,6 +103,7 @@ pub(crate) fn term(bin: &str, addr: &str) -> Option<Term> {
         pid: g["pid"].as_u64()? as u32,
         fg_pid: g["foreground"]["pid"].as_u64().map(|p| p as u32),
         fg_name: g["foreground"]["name"].as_str().unwrap_or("").to_string(),
+        fg_program: g["foreground"]["argv"][0].as_str().unwrap_or("").to_string(),
         labels,
     })
 }
@@ -169,6 +172,28 @@ fn claude_terminals(claude_pids: &[(String, u32)], term_pids: &[u32]) -> HashMap
         }
     }
     out
+}
+
+/// After the resume line was sent into terminal `addr`'s shell (`shell` its pid): Ok once the resume helper or claude
+/// runs in front; an error naming the program that got the line instead, or saying nothing started. It tells a line
+/// that went to another program from one that worked; it can't take it back.
+fn landed(bin: &str, addr: &str, shell: u32) -> Result<(), String> {
+    let ours = |p: &str| {
+        let name = p.rsplit(['/', '\\']).next().unwrap_or(p).to_ascii_lowercase();
+        let name = name.trim_end_matches(".exe");
+        // claude from npm runs as node.
+        ["hangar-resume", "claude", "node"].contains(&name)
+    };
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let now = term(bin, addr);
+        match now.as_ref().and_then(|n| n.fg_pid.map(|p| (p, n))) {
+            Some((p, n)) if p != shell && ours(&n.fg_program) => return Ok(()),
+            Some((p, n)) if p != shell => return Err(format!("the line went to {}, not the shell", n.fg_name)),
+            _ if std::time::Instant::now() >= end => return Err("the session didn't start in the terminal".into()),
+            _ => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
 }
 
 /// POSIX shells and PowerShell; anything else isn't typed into.
@@ -308,8 +333,14 @@ impl Hangar {
         if !term(bin, &t.addr).is_some_and(|n| n.pid == t.pid && n.fg_pid == Some(t.pid)) {
             return Err("the shell is no longer at its prompt".into());
         }
+        // Still a race: hc send holds the line while the person types a draft, then submits it to whatever runs by then,
+        // and hc has no send conditioned on the foreground. What it reached is checked after, so a line that went to
+        // another program is said, not reported as restored.
         let o = run(bin, &["send", &t.addr, &line], Duration::from_secs(90));
-        if o.ok { Ok(()) } else { Err(o.err.trim().to_string()) }
+        if !o.ok {
+            return Err(o.err.trim().to_string());
+        }
+        landed(bin, &t.addr, t.pid)
     }
 
     /// herdr is an opener: the integration is on and hc answers. What hc said is kept a few seconds: every Resume and
@@ -526,6 +557,10 @@ impl Hangar {
         let (on, auto) = (flag("enabled")?, flag("auto")?);
         let path = match &body["hcPath"] {
             Value::Null => None,
+            // A relative path (and "~", which nothing expands) would be looked up from wherever hc is called: the
+            // SessionStart hook runs in the session's repository. has_root: on Windows a rooted "\tools\hc" isn't
+            // looked up from there either.
+            Value::String(s) if !s.trim().is_empty() && !Path::new(s.trim()).has_root() => return Err(ApiError(400, "hc_path_relative".into())),
             Value::String(s) => Some(s.trim().to_string()),
             _ => return Err(ApiError(400, "hcPath".into())),
         };
@@ -581,7 +616,7 @@ mod tests {
     use super::*;
 
     fn term(pid: u32, fg: u32, labels: &[(&str, &str)]) -> Term {
-        Term { addr: "t1".into(), pid, fg_pid: Some(fg), fg_name: "zsh".into(), labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
+        Term { addr: "t1".into(), pid, fg_pid: Some(fg), fg_name: "zsh".into(), fg_program: "zsh".into(), labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
     }
 
     #[test]

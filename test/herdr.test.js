@@ -159,6 +159,18 @@ test("a program opened in the shell while the line is made ready doesn't get it"
   assert.equal(sends().length, 0);
 });
 
+// hc send holds the line while someone types a draft, then submits it to whatever runs by then: no way to stop that
+// from Hangar, but it is said, not reported as restored.
+test("a line that went to another program, opened while hc held it, is reported as not restored", async () => {
+  const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
+  setTerms([]);
+  srv = await start();
+  setTerms([{ address: "t1", pid: 4242, fg: 4242, sendLandsIn: { pid: 6000, argv: ["ssh", "box"] }, labels: { [SESSION]: s.id, [PID]: "1" } }]);
+  const r = await srv.api("POST", "/api/restore-herdr");
+  assert.deepEqual(r.json, { restored: [], failed: [{ terminal: "t1", session: s.id, error: "the line went to ssh, not the shell" }] });
+  assert.equal(sends().length, 1);
+});
+
 test("restoring only when asked: the background pass leaves a recovered terminal to the button", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
   setTerms([]);
@@ -205,6 +217,12 @@ test("the hc path set in Settings is the hc called", async () => {
   assert.deepEqual([st.hcPath, st.hc, st.available, st.restorable], [bin, bin, true, [{ terminal: "t1", session: s.id }]]);
   assert.deepEqual((await srv.api("POST", "/api/restore-herdr")).json.restored, [{ terminal: "t1", session: s.id }]);
   assert.equal((await srv.api("PATCH", "/api/herdr", { enabled: "no" })).status, 400);
+  // A relative path, or "~" that nothing expands, would be looked up from the session's repository by the hook.
+  for (const hcPath of ["hc", "bin/hc", "~/.local/bin/hc"]) {
+    assert.deepEqual((await srv.api("PATCH", "/api/herdr", { hcPath })).json, { error: "hc_path_relative" }, hcPath);
+  }
+  assert.equal((await srv.api("GET", "/api/herdr")).json.hcPath, bin);
+  assert.deepEqual((await srv.api("PATCH", "/api/herdr", { hcPath: "" })).json, { ok: true });
 });
 
 test("a shell it can't type into is reported, not typed into", async () => {

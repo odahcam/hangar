@@ -163,15 +163,17 @@ fn machine_login_item(app: &AppHandle) -> bool {
         .is_ok()
 }
 
-/// Windows: the person's login item is there (HKCU's Run value) but turned off in Task Manager's or Settings' Startup
-/// apps, which keep the switch in StartupApproved\Run: an odd first byte is off.
+/// Windows: a login item is there (a Run value, the person's in HKCU or an old one in HKLM) but turned off in Task
+/// Manager's or Settings' Startup apps, which keep the switch in the same root's StartupApproved\Run: an odd first byte
+/// is off.
 #[cfg(windows)]
 fn login_item_turned_off(app: &AppHandle) -> bool {
     let name = app.package_info().name.clone();
-    let user = windows_registry::CURRENT_USER;
-    let registered = user.open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run").and_then(|k| k.get_string(&name)).is_ok();
-    let approved = user.open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run").and_then(|k| k.get_value(&name));
-    registered && approved.is_ok_and(|v| v.first().is_some_and(|b| b & 1 == 1))
+    [windows_registry::CURRENT_USER, windows_registry::LOCAL_MACHINE].into_iter().any(|root| {
+        let registered = root.open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run").and_then(|k| k.get_string(&name)).is_ok();
+        let approved = root.open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run").and_then(|k| k.get_value(&name));
+        registered && approved.is_ok_and(|v| v.first().is_some_and(|b| b & 1 == 1))
+    })
 }
 
 /// At startup: Open at Login as the person left it. A login item taken away under Hangar (on Windows, the installer's

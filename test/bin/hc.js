@@ -6,7 +6,7 @@ const [cmd, addr, ...rest] = process.argv.slice(2);
 const terms = JSON.parse(fs.readFileSync(process.env.FAKE_HC, "utf8"));
 fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ bin: "hc", args: process.argv.slice(2), identity: "HC_TERMINAL_ID" in process.env }) + "\n");
 const t = terms.find((t) => t.address === addr);
-const view = (t) => ({ address: t.address, pid: t.pid, state: "live", labels: t.labels, foreground: { pid: t.fg, name: t.fgName ?? "zsh" } });
+const view = (t) => ({ address: t.address, pid: t.pid, state: "live", labels: t.labels, foreground: { pid: t.fg, name: t.fgName ?? "zsh", argv: t.fgArgv ?? [t.fgName ?? "zsh"] } });
 if (cmd === "run") process.stdout.write(JSON.stringify({ address: "t9" }));
 else if (cmd === "ls") process.stdout.write(JSON.stringify({ terminals: terms.map((t) => ({ address: t.address, cwd: t.cwd })) }));
 else if (!t) { process.stderr.write("not_found"); process.exit(3); }
@@ -19,4 +19,10 @@ else if (cmd === "label") {
   // busyOnLabel: the person opens a program in the shell (its pid here) while Hangar is still getting the line ready.
   if (t.busyOnLabel) t.fg = t.busyOnLabel;
   fs.writeFileSync(process.env.FAKE_HC, JSON.stringify(terms));
-} else if (cmd !== "send") process.exit(2);
+} else if (cmd === "send") {
+  // What runs once the line is submitted: the resume helper, unless sendLandsIn ({ pid, argv }) says the person had
+  // opened another program meanwhile (hc send holds the line while they type, then submits it to whatever runs).
+  const to = t.sendLandsIn ?? { pid: 7777, argv: [rest[0]?.match(/'([^']*hangar-resume[^']*)'/)?.[1] ?? "hangar-resume"] };
+  Object.assign(t, { fg: to.pid, fgName: to.argv[0].split(/[\\/]/).pop(), fgArgv: to.argv });
+  fs.writeFileSync(process.env.FAKE_HC, JSON.stringify(terms));
+} else process.exit(2);
