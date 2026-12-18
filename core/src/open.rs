@@ -153,9 +153,18 @@ fn shells() -> Vec<Shell> {
     out
 }
 
-#[cfg(windows)]
-fn on_path(exe: &str) -> Option<String> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(exe)).find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
+/// `exe` in the PATH's absolute entries only: a relative one (".", "bin") points into whatever folder the caller runs
+/// in, a session's repository for the SessionStart hook, which would pick the binary.
+pub(crate) fn on_path(exe: &str) -> Option<String> {
+    find_in(&std::env::var_os("PATH")?, exe)
+}
+
+fn find_in(path: &std::ffi::OsStr, exe: &str) -> Option<String> {
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(exe))
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 #[cfg(windows)]
@@ -363,7 +372,7 @@ impl Hangar {
             return Err(ApiError(400, "unknown_opener".into()));
         };
         let line = shell_argv(shell, cwd, argv).map_err(|e| ApiError(409, e))?;
-        self.launch(shell, app, session, cwd, argv, &line, place).map_err(|e| ApiError(if e == "herdr_place_gone" || e == "herdr_window" { 409 } else { 500 }, e))
+        self.launch(shell, app, session, cwd, argv, &line, place).map_err(|e| ApiError(if ["herdr_place_gone", "herdr_window", "unsupported_path"].contains(&e.as_str()) { 409 } else { 500 }, e))
     }
 
     /// macOS: a running session that isn't in a Terminal tab is in another terminal app (its process's ancestors say
@@ -399,9 +408,14 @@ impl Hangar {
         use crate::platform::macos as mac;
         let words: Vec<String> = line.iter().map(|a| a.text().to_string()).collect();
         let exec = format!("exec {}", words.iter().map(|w| posix_quote(w)).collect::<Vec<_>>().join(" "));
+        // Terminal and iTerm2 type into the shell their window opens with, which may not be the login shell (fish, set
+        // in iTerm2's profile or in Terminal's "Shells open with"): the POSIX quoting only holds without ' \ and !, so a
+        // folder or argument with one is refused.
+        let typed_unsafe = std::iter::once(cwd).chain(argv.iter().map(String::as_str)).any(|w| w.contains(['\'', '\\', '!']));
         match app.id {
             // The login shell types the helper's line itself, as Terminal always did (see MacOs::open).
             "terminal" if shell.path == mac::login_shell() => self.platform.open(cwd, argv),
+            "terminal" | "iterm" if typed_unsafe => Err("unsupported_path".into()),
             "terminal" => mac::terminal_type(&format!("cd {}\n{exec}", posix_quote(cwd))),
             "iterm" => mac::iterm_type(&format!("cd {} && {exec}", posix_quote(cwd))),
             "ghostty" => {
@@ -529,6 +543,26 @@ fn parse_icons(out: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_path_skips_relative_entries() {
+        let exe = format!("hangar-on-path-{}", std::process::id());
+        // A relative entry holding the binary, as a repository with its own bin/ would, comes first and is skipped.
+        let rel = std::path::PathBuf::from(format!("on-path-rel-{}", std::process::id()));
+        let abs = std::env::temp_dir().join(format!("on-path-abs-{}", std::process::id()));
+        for d in [&rel, &abs] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join(&exe), "").unwrap();
+        }
+        let path = std::env::join_paths([rel.clone(), abs.clone()]).unwrap();
+        let found = find_in(&path, &exe);
+        let only_rel = find_in(&std::env::join_paths([rel.clone()]).unwrap(), &exe);
+        for d in [&rel, &abs] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        assert_eq!(found, Some(abs.join(&exe).to_string_lossy().into_owned()));
+        assert_eq!(only_rel, None);
+    }
 
     fn sh(kind: Kind, path: &str) -> Shell {
         Shell { id: "x".into(), name: "x".into(), path: path.into(), kind }

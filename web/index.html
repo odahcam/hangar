@@ -1341,6 +1341,8 @@ function herdrSettings() {
   return panel(t("pHerdr"), t("pHerdrSub"), [
     el("label", { class: "btn" }, [on, " " + t("herdrOn")]),
     el("label", { class: "transfer" }, [t("herdrAfter") + " ", auto]),
+    // Started by the login item, the computer has just started and nobody is typing yet: restored either way (herdr.rs).
+    el("div", { id: "herdrLogin", class: "meta", text: t("herdrLogin") }),
     el("label", { class: "transfer" }, [t("herdrPath") + " ", path]),
     herdr.enabled ? el("div", { id: "herdrHc", class: herdr.available ? "meta" : "meta warn",
       text: t(herdr.available ? "herdrFound" : "herdrMissing", { path: herdr.hc || "hc" }) }) : null,
