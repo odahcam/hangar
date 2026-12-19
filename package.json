@@ -20,7 +20,7 @@
     "pretest:desktop": "npm run build:app",
     "test:desktop": "playwright test --project=desktop",
     "pretest:cli": "npm run build:app",
-    "test:cli": "node --test test-cli/*.test.js",
+    "test:cli": "node --test --test-timeout=240000 test-cli/*.test.js",
     "test:build": "node --test test-build/*.test.js",
     "test:all": "npm test && npm run test:e2e && npm run test:desktop && npm run test:cli && npm run test:build"
   },

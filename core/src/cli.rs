@@ -206,6 +206,18 @@ fn launch(exe: PathBuf, reply: &std::path::Path) -> Result<(), String> {
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
     #[cfg(windows)]
     {
+        // A child gets every inheritable handle, this command's own output among them: the app would hold it open for
+        // as long as it runs, and whoever reads it to the end (a shell, an agent) would wait until Hangar quits.
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(n: u32) -> isize;
+            fn SetHandleInformation(handle: isize, mask: u32, flags: u32) -> i32;
+        }
+        const HANDLE_FLAG_INHERIT: u32 = 1;
+        // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE.
+        for n in [-10i32, -11, -12] {
+            unsafe { SetHandleInformation(GetStdHandle(n as u32), HANDLE_FLAG_INHERIT, 0) };
+        }
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
         std::os::windows::process::CommandExt::creation_flags(&mut c, CREATE_NEW_PROCESS_GROUP);
     }

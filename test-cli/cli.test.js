@@ -401,7 +401,8 @@ describe("with Hangar closed", () => {
   test("a command starts it without its window, and the next ones go to the same one", async () => {
     const s = addSession(a.w, { agentName: "Cold start", turns: [{ user: "hi" }] });
     a.up = true;
-    // Several at once: one starts the app, the others go to it. A second app would stay behind.
+    // Several at once: one starts the app, the others go to it. A second app would stay behind. Each one's output ends
+    // with it (exec waits for that), not with the app it started.
     const all = await Promise.all(Array.from({ length: 4 }, () => a.ok("session", "list")));
     assert.deepEqual(all.map((l) => l.map((x) => x.id)), Array(4).fill([s.id]));
     const list = WIN32 ? execFileSync("powershell.exe", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='hangar.exe'\" | ForEach-Object CommandLine"], { encoding: "utf8" })
