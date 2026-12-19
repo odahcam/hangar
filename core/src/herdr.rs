@@ -2,8 +2,12 @@
 // replaces a lost program with a fresh shell and never reruns it, so Hangar keeps a note on each terminal, in hc labels:
 // the session running in it (hangar.session) and the terminal's pid at the time (hangar.pid). A recovered terminal has
 // a new pid; one whose claude just exited keeps its pid, and its note is dropped. A recovered terminal whose shell sits
-// at its prompt gets the session's resume line typed into it, in the same pane: on every tick (so after a reboot, once
-// Hangar is up), from the global button and `Hangar --restore`, and from the session's own Resume.
+// at its prompt gets the session's resume line typed into it, in the same pane: on the tick, from the global button
+// and `Hangar --restore`, and from the session's own Resume.
+// The tick restores on its own only for a while after Hangar starts from the login item, when the computer has just
+// started and nobody is typing into a shell yet, or with Settings' restoring on its own (off by default). The line is
+// typed with `hc send`, which waits for a draft the person is typing and then submits it to whatever runs in the
+// terminal by then: a tick while someone works could put it into a program they just opened (ssh, a password prompt).
 // Settings (in meta): the integration on or off (off drops the notes and leaves Resume opening a tab), restoring on
 // the tick or only when asked, and the hc to call.
 use crate::{db, proc};
@@ -22,6 +26,8 @@ const HC_WAIT: Duration = Duration::from_secs(10);
 const ON: &str = "herdr_on";
 const AUTO: &str = "herdr_auto";
 const HC_PATH: &str = "herdr_hc";
+/// How long after a start from the login item the tick restores on its own.
+const LOGIN_RESTORE: Duration = Duration::from_secs(10 * 60);
 
 /// The notes were dropped since the integration went off; the tick drops them once, then leaves hc alone.
 static FORGOTTEN: AtomicBool = AtomicBool::new(false);
@@ -32,7 +38,19 @@ pub(crate) struct Term {
     /// The terminal's foreground process; equal to `pid` when its own shell sits at the prompt.
     pub fg_pid: Option<u32>,
     pub fg_name: String,
+    /// The foreground process's command line.
+    pub fg_argv: Vec<String>,
+    /// On Windows, a program running under the terminal's shell (see under_shell): hc reports the shell in front there
+    /// even while a program runs, so the foreground doesn't say whether the shell is at its prompt.
+    pub child: Option<String>,
     labels: HashMap<String, String>,
+}
+
+/// Whether the foreground can't tell the shell's prompt from a program it runs, as with hc on Windows; then what runs
+/// under the shell is looked at instead. HANGAR_HC_CHILDREN does it elsewhere in a debug build, for the tests. Not on
+/// macOS and Linux: a prompt's own helpers (gitstatusd) run under the shell while it waits.
+fn under_shell() -> bool {
+    cfg!(windows) || (cfg!(debug_assertions) && std::env::var_os("HANGAR_HC_CHILDREN").is_some())
 }
 
 impl Term {
@@ -42,14 +60,18 @@ impl Term {
     fn noted_session(&self) -> Option<&str> {
         self.label(SESSION)
     }
+    /// The terminal's own shell sits at its prompt: in front, with nothing running under it (where that is looked at).
+    fn at_prompt(&self) -> bool {
+        self.fg_pid == Some(self.pid) && self.child.is_none()
+    }
     /// Its noted claude was lost with the terminal's program and the new shell is at its prompt.
     fn recovered(&self) -> bool {
-        self.noted_session().is_some() && self.label(PID) != Some(&self.pid.to_string()) && self.fg_pid == Some(self.pid)
+        self.noted_session().is_some() && self.label(PID) != Some(&self.pid.to_string()) && self.at_prompt()
     }
 }
 
 /// hc to call: HANGAR_HC (empty: off), else the path set in Settings, else where hc installs itself (a GUI app's PATH
-/// doesn't reach ~/.local/bin), else the PATH. A test world (no discovery) leaves the user's hc alone unless one is named.
+/// doesn't reach ~/.local/bin), else the PATH's absolute entries (see open::on_path). A test world (no discovery) leaves the user's hc alone unless one is named.
 pub(crate) fn hc(discover: bool, custom: Option<String>) -> Option<String> {
     if let Some(v) = std::env::var_os("HANGAR_HC") {
         return Some(v.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
@@ -60,8 +82,12 @@ pub(crate) fn hc(discover: bool, custom: Option<String>) -> Option<String> {
     if !discover {
         return None;
     }
-    let installed = crate::home().join(".local/bin/hc");
-    Some(if installed.exists() { installed.to_string_lossy().into_owned() } else { "hc".into() })
+    let exe = if cfg!(windows) { "hc.exe" } else { "hc" };
+    let installed = crate::home().join(".local/bin").join(exe);
+    if installed.exists() {
+        return Some(installed.to_string_lossy().into_owned());
+    }
+    crate::open::on_path(exe)
 }
 
 /// hc as the user, not as the terminal Hangar may have been started from: with that terminal's identity, `send` wraps
@@ -86,11 +112,16 @@ fn json_of(bin: &str, args: &[&str]) -> Option<Value> {
 pub(crate) fn term(bin: &str, addr: &str) -> Option<Term> {
     let g = json_of(bin, &["get", addr, "--json"]).filter(|g| g["state"] == "live")?;
     let labels = g["labels"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
+    let pid = g["pid"].as_u64()? as u32;
+    // Another machine's terminal: its processes aren't here.
+    let local = !addr.contains('/');
     Some(Term {
         addr: g["address"].as_str()?.to_string(),
-        pid: g["pid"].as_u64()? as u32,
+        pid,
+        child: if under_shell() && local { proc::descendant(pid) } else { None },
         fg_pid: g["foreground"]["pid"].as_u64().map(|p| p as u32),
         fg_name: g["foreground"]["name"].as_str().unwrap_or("").to_string(),
+        fg_argv: g["foreground"]["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect(),
         labels,
     })
 }
@@ -194,8 +225,19 @@ impl Hangar {
     pub(crate) fn herdr_hc_path(&self) -> Option<String> {
         self.herdr_meta(HC_PATH).filter(|p| !p.is_empty())
     }
+    /// Settings' restoring on its own: off unless turned on.
     fn herdr_auto(&self) -> bool {
-        self.herdr_meta(AUTO).as_deref() != Some("0")
+        self.herdr_meta(AUTO).as_deref() == Some("1")
+    }
+    /// Started by the login item: the tick restores on its own for LOGIN_RESTORE from now (HANGAR_LOGIN_RESTORE_MS
+    /// paces it in a debug build, for the tests).
+    pub fn restore_after_login(&self) {
+        let window = std::env::var("HANGAR_LOGIN_RESTORE_MS").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| v.parse().ok()).map(Duration::from_millis);
+        *self.login_restore.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now() + window.unwrap_or(LOGIN_RESTORE));
+    }
+    /// Whether the tick restores on its own now: Settings say so, or Hangar started from the login item a moment ago.
+    fn restoring_on_its_own(&self) -> bool {
+        self.herdr_auto() || self.login_restore.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|until| std::time::Instant::now() < until)
     }
     /// hc whether or not the integration is on.
     fn hc_bin(&self) -> Option<String> {
@@ -227,7 +269,7 @@ impl Hangar {
         FORGOTTEN.store(false, Ordering::SeqCst);
         let Some(bin) = self.hc() else { return };
         let Some(terms) = terminals(&bin) else { return };
-        let auto = self.herdr_auto();
+        let auto = self.restoring_on_its_own();
         let live: Vec<(String, u32)> = self.live_sessions().into_iter().map(|(id, l)| (id, l.pid)).collect();
         let running = claude_terminals(&live, &terms.iter().map(|t| t.pid).collect::<Vec<_>>());
         for t in &terms {
@@ -290,11 +332,60 @@ impl Hangar {
         let line = shell_line(&t.fg_name, &cwd, &argv).ok_or_else(|| format!("unsupported shell {}", t.fg_name))?;
         // The lookups above take a while: a program the person opened in that shell meanwhile (ssh, an editor, a
         // password prompt) must not get the line.
-        if !term(bin, &t.addr).is_some_and(|n| n.pid == t.pid && n.fg_pid == Some(t.pid)) {
+        if !term(bin, &t.addr).is_some_and(|n| n.pid == t.pid && n.at_prompt()) {
             return Err("the shell is no longer at its prompt".into());
         }
+        // Still a race: hc send holds the line while the person types a draft, then submits it to whatever runs by then,
+        // and hc has no send conditioned on the foreground. What it reached is checked after, so a line that went to
+        // another program is said, not reported as restored.
         let o = run(bin, &["send", &t.addr, &line], Duration::from_secs(90));
-        if o.ok { Ok(()) } else { Err(o.err.trim().to_string()) }
+        if !o.ok {
+            return Err(o.err.trim().to_string());
+        }
+        self.landed(bin, &t.addr, t.pid, &id)
+    }
+
+    /// After session `id`'s resume line was sent into terminal `addr`'s shell (`shell` its pid): Ok once the session
+    /// runs in that terminal for a second, as claude running --resume with its id: in front, or under the terminal's
+    /// process (on Windows hc reports the shell in front even while claude runs), or noted as running there. The resume helper,
+    /// which takes the id too, is waited past: it can start and claude still fail. An error names the program that got
+    /// the line instead, or says the session didn't start. A program's name won't do: a claude or a node REPL the
+    /// person had just opened would take the line as its input. It tells a line that went elsewhere from one that
+    /// worked; it can't take it back.
+    fn landed(&self, bin: &str, addr: &str, shell: u32, id: &str) -> Result<(), String> {
+        let resumes = |args: &[String]| args.windows(2).any(|w| w[0] == "--resume" && w[1] == id);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        // Since when the session has been seen up: it has to stay up a moment, as a claude that can't find the session
+        // starts and quits.
+        let mut since: Option<std::time::Instant> = None;
+        loop {
+            let now = term(bin, addr);
+            let running = self.live_sessions().remove(id).is_some_and(|l| claude_terminals(&[(id.to_string(), l.pid)], &[shell]).contains_key(&shell));
+            let in_front = now.as_ref().is_some_and(|n| n.fg_pid != Some(shell) && resumes(&n.fg_argv));
+            if running || in_front || (under_shell() && proc::descendant_args(shell).iter().any(|a| resumes(a))) {
+                if since.get_or_insert_with(std::time::Instant::now).elapsed() >= Duration::from_secs(1) {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            since = None;
+            match now.as_ref().and_then(|n| n.fg_pid.map(|p| (p, n))) {
+                // The resume helper on its way to claude.
+                Some((p, n)) if p != shell && n.fg_argv.iter().any(|a| a == id) && std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(250)),
+                Some((p, n)) if p != shell && n.fg_argv.iter().any(|a| a == id) => return Err("the session didn't start in the terminal".into()),
+                Some((p, n)) if p != shell => return Err(format!("the line went to {}, not the shell", n.fg_name)),
+                // On Windows the program under the shell is the one that got it, if any.
+                _ if std::time::Instant::now() >= end => {
+                    let helper = under_shell() && proc::descendant_args(shell).iter().any(|a| a.iter().any(|w| w == id));
+                    return Err(match now.and_then(|n| n.child).filter(|_| !helper) {
+                        Some(c) => format!("the line went to {c}, not the shell"),
+                        None => "the session didn't start in the terminal".into(),
+                    })
+                }
+                _ => std::thread::sleep(Duration::from_millis(250)),
+            }
+        }
     }
 
     /// herdr is an opener: the integration is on and hc answers. What hc said is kept a few seconds: every Resume and
@@ -499,7 +590,7 @@ impl Hangar {
         let terms = bin.as_deref().filter(|_| on).and_then(terminals);
         let restorable: Vec<Value> = terms.iter().flatten().filter(|t| t.recovered()).map(|t| json!({ "terminal": t.addr, "session": t.noted_session() })).collect();
         let auto = self.herdr_auto();
-        let restoring = !restorable.is_empty() && (auto || RESTORING.try_lock().is_err());
+        let restoring = !restorable.is_empty() && (self.restoring_on_its_own() || RESTORING.try_lock().is_err());
         json!({ "enabled": on, "auto": auto, "hcPath": self.herdr_meta(HC_PATH).unwrap_or_default(), "hc": bin,
             "available": terms.is_some(), "restorable": restorable, "restoring": restoring })
     }
@@ -514,6 +605,10 @@ impl Hangar {
         let (on, auto) = (flag("enabled")?, flag("auto")?);
         let path = match &body["hcPath"] {
             Value::Null => None,
+            // A relative path (and "~", which nothing expands) would be looked up from wherever hc is called: the
+            // SessionStart hook runs in the session's repository. has_root: on Windows a rooted "\tools\hc" isn't
+            // looked up from there either.
+            Value::String(s) if !s.trim().is_empty() && !Path::new(s.trim()).has_root() => return Err(ApiError(400, "hc_path_relative".into())),
             Value::String(s) => Some(s.trim().to_string()),
             _ => return Err(ApiError(400, "hcPath".into())),
         };
@@ -569,7 +664,7 @@ mod tests {
     use super::*;
 
     fn term(pid: u32, fg: u32, labels: &[(&str, &str)]) -> Term {
-        Term { addr: "t1".into(), pid, fg_pid: Some(fg), fg_name: "zsh".into(), labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
+        Term { addr: "t1".into(), pid, fg_pid: Some(fg), fg_name: "zsh".into(), fg_argv: vec!["zsh".into()], child: None, labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
     }
 
     #[test]
@@ -577,6 +672,8 @@ mod tests {
         let id = "0b0e7c1a-1111-4222-8333-944445555666";
         assert!(term(20, 20, &[(SESSION, id), (PID, "10")]).recovered());
         assert!(!term(10, 10, &[(SESSION, id), (PID, "10")]).recovered(), "claude exited; same terminal program");
+        let busy = Term { child: Some("ssh.exe".into()), ..term(20, 20, &[(SESSION, id), (PID, "10")]) };
+        assert!(!busy.recovered(), "the shell in front but a program running under it (hc on Windows)");
         assert!(!term(20, 21, &[(SESSION, id), (PID, "10")]).recovered(), "something else runs in the new shell");
         assert!(!term(20, 20, &[(PID, "10")]).recovered());
         assert!(!term(20, 20, &[(SESSION, ""), (PID, "10")]).recovered());

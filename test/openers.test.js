@@ -47,8 +47,9 @@ test("on macOS Resume with the default types the helper's line into Terminal's l
   assert.ok(c.script.includes(`cd '/work/api'\\ncd '/work/api' && '${RESUME}' '${s.id}'`), c.script);
 });
 
+// A folder with ' \ or ! is refused there (the test below): the shell Terminal opens with may not be the login one.
 test("on macOS another shell in Terminal starts in the session's folder and runs the helper, staying after", { skip: !DARWIN }, async () => {
-  const s = addSession(w, { cwd: "/work/it's", turns: [{ user: "a" }] });
+  const s = addSession(w, { cwd: "/work/my api", turns: [{ user: "a" }] });
   srv = await startServer(w);
   assert.deepEqual((await resume(s, "bash:terminal")).json, { opened: true });
   const [c] = calls(w, "osascript").filter((c) => c.script.includes("do script"));
@@ -64,6 +65,22 @@ test("on macOS iTerm2 gets a window typing the shell's line", { skip: !DARWIN },
   const c = calls(w, "osascript").find((c) => c.script.includes('tell application "iTerm"'));
   assert.ok(c.script.includes("create window with default profile"));
   assert.ok(c.script.includes(JSON.stringify(`cd '/work/api' && exec '/bin/zsh' '-lic' ${q(zshLine(s))}`).slice(1, -1)), c.script);
+});
+
+// iTerm2 types into its default profile's shell, which may be fish whatever the login shell is: fish reads \' inside
+// single quotes as an escape, so a folder holding it would end the quote and run the rest.
+// Terminal's "Shells open with" can be fish too: the same holds for a shell typed into Terminal that isn't the login one.
+test("on macOS iTerm2, and Terminal with a shell that isn't the login one, refuse a folder with ' \\ or !", { skip: !DARWIN }, async () => {
+  bundle("iTerm.app");
+  const sessions = ["/work/it's", "/work/a\\b", "/work/hi!"].map((cwd) => addSession(w, { cwd, turns: [{ user: "a" }] }));
+  srv = await startServer(w);
+  for (const opener of ["zsh:iterm", "bash:terminal"]) {
+    for (const s of sessions) {
+      const r = await resume(s, opener);
+      assert.deepEqual([r.status, r.json], [409, { error: "unsupported_path" }], `${opener} ${s.cwd}`);
+    }
+  }
+  assert.ok(!calls(w, "osascript").some((c) => c.script.includes('tell application "iTerm"') || c.script.includes("do script")), "nothing typed");
 });
 
 test("on macOS Ghostty is opened in the session's folder running the shell", { skip: !DARWIN }, async () => {

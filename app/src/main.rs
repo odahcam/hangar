@@ -163,6 +163,19 @@ fn machine_login_item(app: &AppHandle) -> bool {
         .is_ok()
 }
 
+/// Windows: a login item is there (a Run value, the person's in HKCU or an old one in HKLM) but turned off in Task
+/// Manager's or Settings' Startup apps, which keep the switch in the same root's StartupApproved\Run: an odd first byte
+/// is off.
+#[cfg(windows)]
+fn login_item_turned_off(app: &AppHandle) -> bool {
+    let name = app.package_info().name.clone();
+    [windows_registry::CURRENT_USER, windows_registry::LOCAL_MACHINE].into_iter().any(|root| {
+        let registered = root.open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run").and_then(|k| k.get_string(&name)).is_ok();
+        let approved = root.open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run").and_then(|k| k.get_value(&name));
+        registered && approved.is_ok_and(|v| v.first().is_some_and(|b| b & 1 == 1))
+    })
+}
+
 /// At startup: Open at Login as the person left it. A login item taken away under Hangar (on Windows, the installer's
 /// uninstall step, run on every update from its window, deletes it) is written again; one from before Hangar kept the
 /// choice counts as on. A login item from before --hidden is written again, with it; on Windows one in HKLM moves to
@@ -176,6 +189,13 @@ fn update_login_item(app: &AppHandle) {
         Some(false) => return,
         None if present => hangar.set_login_item_wanted(true),
         None => return,
+    }
+    // Turned off by the person in Windows' own Startup apps: that is their choice, kept and shown in Settings. Writing
+    // the item again (which also marks it approved) is only for one taken away, as the installer does.
+    #[cfg(windows)]
+    if login_item_turned_off(app) {
+        hangar.set_login_item_wanted(false);
+        return;
     }
     #[cfg(windows)]
     if machine_login_item(app) {
@@ -342,7 +362,11 @@ fn main() {
                 if let Err(e) = hangar.start_cloud() {
                     eprintln!("cloud: {e}");
                 }
-                // Only the one instance types into herdr's terminals.
+                // Only the one instance types into herdr's terminals. Started by the login item, the computer has just
+                // started: its recovered terminals are restored on their own for a while (herdr.rs).
+                if from_login {
+                    hangar.restore_after_login();
+                }
                 hangar.spawn_herdr();
                 // Started by a pairing command when the app wasn't running.
                 hangar_core::cli::serve(&hangar, &std::env::args().collect::<Vec<_>>());
