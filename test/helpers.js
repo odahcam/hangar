@@ -130,8 +130,8 @@ function resumed(w, id) {
     : c.bin === "wt" && /hangar-resume(\.exe)?'? /.test(c.args.join(" ")) && c.args.join(" ").includes(id));
 }
 
-async function startServer(w, env = {}) {
-  const proc = spawn(SERVER, [], {
+async function startServer(w, env = {}, { bin = SERVER, args = [], startTimeout = 15000 } = {}) {
+  const proc = spawn(bin, args, {
     env: {
       ...process.env,
       HANGAR_PORT: "0",
@@ -163,16 +163,27 @@ async function startServer(w, env = {}) {
   });
   let stderr = "";
   proc.stderr.on("data", (d) => { stderr += d; });
+  async function stop() {
+    proc.removeAllListeners("exit");
+    const exited = new Promise((r) => proc.once("exit", r));
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    try {
+      if (WIN32) execFileSync("taskkill", ["/pid", String(proc.pid), "/t", "/f"], { stdio: "ignore" });
+      else process.kill(-proc.pid, "SIGKILL");
+    } catch {}
+    await exited;
+  }
+  // A server that doesn't come up is stopped: left running, its pipes would keep the test process from ever ending.
   const port = await new Promise((resolve, reject) => {
     let out = "";
-    const timer = setTimeout(() => reject(new Error("server did not start: " + stderr)), 15000);
+    const timer = setTimeout(() => reject(new Error("server did not start: " + stderr)), startTimeout);
     proc.stdout.on("data", (d) => {
       out += d;
       const m = out.match(/HANGAR_PORT=(\d+)/);
       if (m) { clearTimeout(timer); resolve(Number(m[1])); }
     });
     proc.on("exit", (code) => { clearTimeout(timer); reject(new Error(`server exited ${code}: ${stderr}`)); });
-  });
+  }).catch(async (e) => { await stop(); throw e; });
   const base = `http://127.0.0.1:${port}`;
   async function api(method, p, body, headers = {}) {
     const res = await fetch(base + p, {
@@ -187,16 +198,6 @@ async function startServer(w, env = {}) {
   }
   const sessions = async () => (await api("GET", "/api/sessions")).json;
   const session = async (id) => (await sessions()).find((s) => s.id === id);
-  async function stop() {
-    proc.removeAllListeners("exit");
-    const exited = new Promise((r) => proc.once("exit", r));
-    if (proc.exitCode !== null || proc.signalCode !== null) return;
-    try {
-      if (WIN32) execFileSync("taskkill", ["/pid", String(proc.pid), "/t", "/f"], { stdio: "ignore" });
-      else process.kill(-proc.pid, "SIGKILL");
-    } catch {}
-    await exited;
-  }
   return { port, base, api, sessions, session, stop, stderr: () => stderr };
 }
 
