@@ -8,6 +8,7 @@ mod accounts;
 mod classify;
 pub mod cli;
 pub mod cloud;
+pub mod commands;
 mod db;
 mod herdr;
 pub mod hook;
@@ -374,10 +375,16 @@ impl Hangar {
 
     /// The whole API. `path` has no query string; `body` is the raw request body ("" for none).
     pub fn handle(&self, method: &str, path: &str, body: &str) -> Reply {
-        match self.route(method, path, body) {
+        let reply = match self.route(method, path, body) {
             Ok(body) => Reply { status: 200, body },
             Err(ApiError(status, error)) => Reply { status, body: json!({ "error": error }) },
+        };
+        // While developing (and in every test), a route or field the command line can't reach doesn't work at all.
+        #[cfg(debug_assertions)]
+        if let Some(error) = commands::uncovered(method, path, body, reply.status < 400) {
+            return Reply { status: 500, body: json!({ "error": error }) };
         }
+        reply
     }
 
     fn route(&self, method: &str, path: &str, body: &str) -> ApiResult {

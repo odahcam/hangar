@@ -19,6 +19,9 @@ The user's real sessions over a copy of the app's data. `HANGAR_WEBVIEW_DATA` ma
 instance and remote control not started (no Keychain prompt, no machines in Settings). `HANGAR_CLASSIFY_START_MS`
 keeps done detection (Haiku) from running.
 
+`HANGAR_INSTANCE=<letters and digits>` as well lets commands reach it: `target/debug/hangar-cli`, run with the same
+variables, talks to that instance and never to the installed app.
+
 ## With remote control
 
 Real data and device identity: the user quits the installed Hangar first (one identity, one instance), then

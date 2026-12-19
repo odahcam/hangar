@@ -12,6 +12,16 @@ Every feature and behavior gets exhaustive e2e specs.
 
 Every understanding and decision agreed in a session goes into `docs/decisions.md` when it's made, and is read before changing what it covers.
 
+## Command line and skills
+
+A change to what Hangar does changes `hangar-cli` and the skills with it, in the same PR:
+
+- The commands are one table, `core/src/commands.rs`: parser, help and routing come from it. A route, body field or
+  menu item without a command (or an exception with its reason) fails in debug builds and in the tests. What exists
+  only in the page or the window goes in the table by hand.
+- A command that ends, removes or opens something up asks for `--yes` (`confirm` in the table).
+- Skills send the reader to `hangar-cli help` instead of listing commands.
+
 ## Public repository
 
 This repository is public: files, commits, issues, PRs, comments and releases never name the user's clients or their

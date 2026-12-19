@@ -1291,6 +1291,9 @@ function loadApp() {
   }, () => {});
 }
 window.appSettingsChanged = loadApp;
+// Called by the desktop app once a command (hangar-cli) changed something: what is shown follows it, unless the person
+// is typing.
+window.commandRan = () => { loadApp(); if (!document.activeElement?.matches("textarea, input[type=text]")) load(); };
 function appSettings() {
   if (!appPrefs) return null;
   // Saved as they change; nothing else depends on them, so no reload of the list follows (it would redraw the panel
