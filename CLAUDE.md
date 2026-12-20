@@ -12,6 +12,8 @@ Every feature and behavior gets exhaustive e2e specs.
 
 Every understanding and decision agreed in a session goes into `docs/decisions.md` when it's made, and is read before changing what it covers.
 
+An architectural decision (how something is implemented or structured in this repository) also gets an ADR in `docs/adr/`, in the same PR, with its evidence: what went wrong or was dropped and why, and what worked. Its number is reserved first, as `docs/adr/README.md` says. How to work goes here or in a skill, not in an ADR. A proposal not decided yet is an issue.
+
 ## Command line and skills
 
 A change to what Hangar does changes `hangar-cli` and the skills with it, in the same PR:
@@ -40,6 +42,10 @@ e 2") is not that ok.
   `Hangar.zip`, runs `test:build` and the remote control end to end.
 - Runner faults, not Hangar's: the macOS job cancelled with no steps run, and "desktop app did not come up" on Windows.
   Run it again.
+- "a failed classification is retried on the next pass" failing is a race in the test, not Hangar's: `test/bin/claude.js`
+  logs the call before it reads the verdict, which the spec changes in between. Run it again, until that's fixed.
+- UI specs failing on different tests each run aren't to be put down to the runner: run the workflow on `main` to
+  compare, and look at the CPU and disk during the wait (docs/adr/0001).
 
 ## Releasing
 
