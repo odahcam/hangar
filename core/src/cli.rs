@@ -121,9 +121,11 @@ pub fn run() -> i32 {
 /// The app's executable, beside this one (Hangar.app/Contents/MacOS, the install folder on Windows, target/debug).
 fn app_exe() -> Result<PathBuf, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    // A link to hangar-cli (one on the PATH) leads to the app too.
-    #[cfg(unix)]
+    // A link to hangar-cli (one on the PATH) leads to the app too. Windows gives the long form of the path, which the
+    // app would then take for its own (and write in the login item): back to the usual one.
     let me = me.canonicalize().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let me = me.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| !p.starts_with(r"UNC\")).map(PathBuf::from).unwrap_or(me);
     let dir = me.parent().ok_or("no folder")?;
     ["Hangar", "hangar"]
         .iter()

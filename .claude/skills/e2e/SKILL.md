@@ -22,8 +22,9 @@ gives each spec a single instance of its own, never the installed app.
 - A command sent before the app is up starts another one: wait for `launch()`. To start an app over on the same data,
   let the next command start it (`up = true`) instead of calling `launch()` again.
 - After a run, no `target/debug/Hangar` may be left: one that is means a spec started two.
-- Don't run it beside `test/cloud.test.js`: their relays can pick the same port ("Address already in use").
-- With the Mac's screen locked no window gets minimized; the spec skips that part.
+- It needs the relay (`npm ci` in `cloud/`) and fails without it. `test/relay.js` can make a recovery's day pass.
+- With the Mac's screen locked no window gets minimized; the spec leaves that part out and says so.
+- No spec is skipped: one that makes sense on one system only isn't declared on the other.
 
 ## Writing one
 

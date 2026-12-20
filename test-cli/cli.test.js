@@ -5,13 +5,8 @@ const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { DARWIN, ROOT, WIN32, addAccount, addLive, addSession, calls, resumed, setTabs, setVerdicts } = require("../test/helpers");
-const { CLI, locked, makeApp, waitFor } = require("./app");
-
-const ID = "0b0e7c1a-1111-4222-8333-944445555666";
-// A word for each kind of value the help names, and a command's words with every argument given.
-const sample = (v) => v === "SESSION_ID" ? ID : v.startsWith("DAYS") ? "90" : v.startsWith("background|") ? "background" : v.includes("|") ? v.split("|")[0] : "x";
-const words = (c, args = c.args) => [...c.command.split(" "), ...args.flatMap((a) => [...(a.name.startsWith("--") ? [a.name] : []), ...(a.values ? [sample(a.values)] : [])])];
+const { BIN, DARWIN, ROOT, WIN32, addAccount, addLive, addSession, calls, resumed, setTabs, setVerdicts } = require("../test/helpers");
+const { CLI, ID, hostname, locked, makeApp, waitFor, words } = require("./app");
 
 describe("the command line by itself, with no app", () => {
   let a, table;
@@ -105,24 +100,28 @@ describe("the command line by itself, with no app", () => {
   });
 });
 
-// A stand-in for the app's executable, beside a copy of hangar-cli: what the command hands over, seen from outside.
-// A script can't stand for an .exe, so on Windows the specs below cover the real thing only.
-describe("what the command hands to the app", { skip: WIN32 && "needs a script as the app's executable" }, () => {
+// A stand-in for the app's executable, beside a copy of hangar-cli: what the command hands over, seen from outside. It
+// is a program of its own, compiled here, since on Windows a script can't stand for an .exe: it runs app.js, beside it.
+describe("what the command hands to the app", () => {
+  const exe = WIN32 ? ".exe" : "";
   let a, dir, cli;
   before(() => {
     a = makeApp();
     dir = path.join(a.w.root, "bin");
     fs.mkdirSync(dir);
-    cli = path.join(dir, "hangar-cli");
+    cli = path.join(dir, "hangar-cli" + exe);
     fs.copyFileSync(CLI, cli);
-    fs.chmodSync(cli, 0o755);
+    const src = path.join(a.w.root, "app.rs");
+    fs.writeFileSync(src, `fn main() {
+    let js = std::env::current_exe().unwrap().with_file_name("app.js");
+    let s = std::process::Command::new(${JSON.stringify(process.execPath)}).arg(js).args(std::env::args_os().skip(1)).status().unwrap();
+    std::process::exit(s.code().unwrap_or(1));
+}
+`);
+    execFileSync("rustc", ["-o", path.join(dir, "Hangar" + exe), src], { stdio: "inherit" });
   });
   after(() => a.stop());
-  const standIn = (js) => {
-    const app = path.join(dir, "Hangar");
-    fs.writeFileSync(app, `#!${process.execPath}\nconst fs = require("fs"), file = process.argv[3];\n${js}\n`);
-    fs.chmodSync(app, 0o755);
-  };
+  const standIn = (js) => fs.writeFileSync(path.join(dir, "app.js"), `const fs = require("fs"), file = process.argv[3];\n${js}\n`);
 
   test("the request goes in a file only the person can read, never in the arguments, and the file goes away", async () => {
     standIn(`const seen = { argv: process.argv.slice(2), mode: (fs.statSync(file).mode & 0o777).toString(8), request: JSON.parse(fs.readFileSync(file, "utf8")) };
@@ -131,7 +130,9 @@ fs.appendFileSync(file, JSON.stringify({ ack: true }) + "\\n" + JSON.stringify({
     assert.equal(r.code, 0, r.err);
     const seen = JSON.parse(r.out);
     assert.deepEqual(seen.request, { args: ["machine", "join"], stdin: "ABC-123" });
-    assert.deepEqual([seen.argv.length, seen.argv[0], seen.mode], [2, "--reply", "600"]);
+    assert.deepEqual([seen.argv.length, seen.argv[0]], [2, "--reply"]);
+    // Windows has no such mode: there the temp folder is the person's own.
+    if (!WIN32) assert.equal(seen.mode, "600");
     assert.ok(!seen.argv.join(" ").includes("ABC-123"));
     assert.deepEqual(fs.readdirSync(a.tmp).filter((f) => f !== "hangar-cli.lock"), []);
   });
@@ -147,13 +148,14 @@ setTimeout(() => { fs.appendFileSync(file, line.subarray(cut)); fs.appendFileSyn
 
   test("a link to hangar-cli, as one on the PATH, finds the app", async () => {
     standIn(`fs.appendFileSync(file, '{"ack":true}\\n{"out":1}\\n{"exit":0}\\n');`);
-    const link = path.join(a.w.root, "hangar");
+    const link = path.join(a.w.root, "hangar" + exe);
     fs.symlinkSync(cli, link);
-    assert.equal((await a.exec(link, ["session", "list"])).out, "1\n");
+    const r = await a.exec(link, ["session", "list"]);
+    assert.deepEqual([r.code, r.out.trim()], [0, "1"], r.err);
   });
 
   test("without the app beside it, it says so", async () => {
-    fs.rmSync(path.join(dir, "Hangar"));
+    fs.rmSync(path.join(dir, "Hangar" + exe), { maxRetries: 10, retryDelay: 250 });
     const r = await a.exec(cli, ["session", "list"]);
     assert.equal(r.code, 1);
     assert.match(r.err, /Hangar isn't in/);
@@ -161,16 +163,36 @@ setTimeout(() => { fs.appendFileSync(file, line.subarray(cut)); fs.appendFileSyn
 });
 
 describe("the running app does what it is told", () => {
-  let a, other, s, t;
+  let a, other, s, t, closed;
   before(async () => {
     a = makeApp();
     other = addAccount(a.w, "claude-work");
-    s = addSession(a.w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
-    t = addSession(a.w, { cwd: "/w/acme/web", agentName: "Login page", turns: [{ user: "fix the form" }] });
+    s = addSession(a.w, { cwd: WIN32 ? "C:\\work\\api" : "/work/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }, { assistant: "done", usage: { output_tokens: 700 } }, { user: "and tests" }] });
+    t = addSession(a.w, { cwd: "/w/acme/web", agentName: "Login page", turns: [{ user: "fix the form" }, { assistant: "fixed", usage: { output_tokens: 30 } }] });
+    // herdr's window, as herdr-app tells it: this machine's two spaces and another machine's, open until `closed` is there.
+    const tab = (id, name, active) => ({ id, name, active, terminals: [] });
+    fs.writeFileSync(path.join(a.w.root, "spaces.json"), JSON.stringify({ spaces: [
+      { id: "spW", name: "box", machine: "box", active: true, tabs: [tab("tbW", "1", true)] },
+      { id: "spA", name: "api", machine: null, active: true, tabs: [tab("tbA1", "1", true), tab("tbA2", "logs", false)] },
+      { id: "spB", name: "web", machine: null, active: false, tabs: [tab("tbB1", "1", true)] },
+    ] }));
+    closed = path.join(a.w.root, "herdr-closed");
+    a.env = { HANGAR_HERDR_APP: path.join(BIN, "herdr-app.js"), FAKE_HERDR_SPACES: path.join(a.w.root, "spaces.json"), FAKE_HERDR_CLOSED: closed };
     await a.launch();
   });
   after(() => a.stop());
 
+  test("insights count what is there", async () => {
+    const sum = async () => { const i = await a.ok("insights", "show"); return { ...i.totals, prompts: i.topPrompts.map((x) => [x.title, x.prompts]), tokens: i.topTokens.map((x) => [x.title, x.tokensOut]) }; };
+    const first = await sum();
+    assert.deepEqual([first.sessions, first.pending, first.done, first.live, first.untriaged, first.tokensOut], [2, 2, 0, 0, 2, 730]);
+    assert.deepEqual(first.prompts, [["Rate limiter", 2], ["Login page", 1]]);
+    assert.deepEqual(first.tokens, [["Rate limiter", 700], ["Login page", 30]]);
+    await a.ok("session", "set", t.id, "--status", "done");
+    const then = await sum();
+    assert.deepEqual([then.sessions, then.pending, then.done], [2, 1, 1]);
+    await a.ok("session", "set", t.id, "--status", "todo");
+  });
   test("sessions: listed, some fields only, status, note and order", async () => {
     const all = await a.ok("session", "list");
     assert.deepEqual(all.map((x) => x.title).sort(), ["Login page", "Rate limiter"]);
@@ -205,10 +227,55 @@ describe("the running app does what it is told", () => {
   test("session resume opens the session in the terminal", async () => {
     assert.deepEqual(await a.ok("session", "resume", s.id), { opened: true });
     await waitFor(() => resumed(a.w, s.id));
-    const places = await a.ok("session", "places", s.id);
-    assert.deepEqual(places, { app: false, window: false, spaces: [] });
     const bad = await a.cli(["session", "resume", s.id, "--opener", "nope"]);
     assert.deepEqual([bad.code, bad.err], [1, "hangar: unknown_opener\n"]);
+  });
+
+  test("session places lists herdr's spaces and tabs, and session resume opens where one says", async () => {
+    assert.deepEqual(await a.ok("session", "places", s.id), { app: true, window: true, suggested: "spA", spaces: [
+      { id: "spA", name: "api", active: true, tabs: [{ id: "tbA1", name: "1", active: true }, { id: "tbA2", name: "logs", active: false }] },
+      { id: "spB", name: "web", active: false, tabs: [{ id: "tbB1", name: "1", active: true }] },
+    ] });
+    const opener = (await a.ok("opener", "list")).openers.find((o) => o.app === "herdr").id;
+    const opened = async (place) => {
+      const n = calls(a.w).length;
+      assert.deepEqual(await a.ok("session", "resume", s.id, "--opener", opener, "--herdr", place), { opened: true });
+      return calls(a.w).slice(n).filter((c) => c.args?.[0] === "do" || c.args?.[0] === "run").map((c) => [c.bin, ...c.args.slice(0, 4)]);
+    };
+    assert.deepEqual(await opened("space:spB"), [["herdr-app", "do", "tab.new", "--space", "spB"]]);
+    assert.deepEqual(await opened("tab:tbA2"), [["herdr-app", "do", "tab.select", "--id", "tbA2"], ["herdr-app", "do", "terminal.open", "--place", "right"]]);
+    assert.deepEqual(await opened("new-space"), [["herdr-app", "do", "space.new", "--machine", ""]]);
+    assert.deepEqual(await opened("background"), [["hc", "run", "--bg", "--keep", "--no-parent"]]);
+    const gone = await a.cli(["session", "resume", s.id, "--opener", opener, "--herdr", "space:nope"]);
+    assert.deepEqual([gone.code, gone.err], [1, "hangar: herdr_place_gone\n"]);
+  });
+
+  test("herdr window opens herdr's window, and there is nothing to open when it is up", async () => {
+    fs.writeFileSync(closed, "");
+    assert.deepEqual(await a.ok("session", "places", s.id), { app: true, window: false, spaces: [] });
+    const starts = () => calls(a.w, "herdr-app").filter((c) => c.args.length === 0).length;
+    const n = starts();
+    assert.deepEqual(await a.ok("herdr", "window"), { window: true });
+    assert.ok(!fs.existsSync(closed), "the window is open");
+    assert.equal(starts(), n + 1);
+    assert.equal((await a.ok("session", "places", s.id)).window, true);
+    assert.deepEqual(await a.ok("herdr", "window"), { window: true });
+    assert.equal(starts(), n + 1);
+  });
+
+  // On Windows the specs drive the window itself (e2e/cli-window.spec.js). Here, the page asks for the list again, and
+  // the list asks Terminal for its tabs.
+  if (DARWIN) test("the window follows what a command changed", async () => {
+    const asked = () => calls(a.w, "osascript").length;
+    await waitFor(async () => { const n = asked(); await new Promise((r) => setTimeout(r, 700)); return asked() === n; });
+    let n = asked();
+    await a.ok("account", "list");
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.equal(asked(), n, "a command that only reads changes nothing");
+    n = asked();
+    await a.ok("session", "set", s.id, "--note", "seen?");
+    await waitFor(() => asked() > n);
+    await a.ok("session", "set", s.id, "--note", "");
   });
 
   test("session close ends an open session once the person agreed, and only then", async () => {
@@ -283,11 +350,16 @@ describe("the running app does what it is told", () => {
     assert.equal((await a.ok("opener", "list")).preferred.shell, shell);
     await a.ok("opener", "set", "--shell", "");
     assert.ok(!(await a.ok("opener", "list")).preferred.shell);
-    assert.equal(typeof (await a.ok("insights", "show")), "object");
+    const app = Object.keys(o.apps)[0];
+    await a.ok("opener", "set", "--app", app);
+    assert.equal((await a.ok("opener", "list")).preferred.app, app);
+    await a.ok("opener", "set", "--app", "");
+    assert.ok(!(await a.ok("opener", "list")).preferred.app);
     if (DARWIN) setTabs(a.w, [{ tty: "ttys901", busy: false }, { tty: "ttys902", busy: true }]);
     assert.deepEqual(await a.ok("tab", "close-idle", "--yes"), { closed: DARWIN ? 1 : 0 });
     setTabs(a.w, []);
-    assert.equal((await a.ok("machine", "info")).os, DARWIN ? "macos" : "windows");
+    const m = await a.ok("machine", "info");
+    assert.deepEqual([hostname(m.name), m.os], [hostname(), DARWIN ? "macos" : "windows"]);
   });
 
   test("herdr: its settings, and restoring what its terminals lost, by command and by the app's flag", async () => {
@@ -315,7 +387,11 @@ describe("the running app does what it is told", () => {
     assert.equal((await a.ok("herdr", "status")).enabled, false);
     const off = await a.cli(["herdr", "restore"]);
     assert.deepEqual([off.code, off.err], [1, "hangar: herdr_off\n"]);
-    await a.ok("herdr", "set", "--enabled", "on");
+    await a.ok("herdr", "set", "--enabled", "on", "--auto", "on");
+    const hc = path.join(BIN, "hc.js");
+    await a.ok("herdr", "set", "--hc-path", hc);
+    assert.deepEqual((({ enabled, auto, hcPath }) => ({ enabled, auto, hcPath }))(await a.ok("herdr", "status")), { enabled: true, auto: true, hcPath: hc });
+    await a.ok("herdr", "set", "--hc-path", "", "--auto", "off");
     fs.writeFileSync(a.hc, "[]");
   });
 
@@ -342,7 +418,7 @@ describe("the running app does what it is told", () => {
     assert.deepEqual((({ tray, ...o }) => o)(await a.ok("app", "settings")), { openAtLogin: false, loginStart: "tray", closeToTray: true, minimizeToTray: false });
   });
 
-  test("the window: hidden, shown, minimized, on a page, reloaded and in another language", async () => {
+  test("the window: hidden, shown, minimized, on a page, reloaded and in another language", async (ctx) => {
     const until = (want) => waitFor(async () => {
       const st = await a.ok("app", "status");
       return Object.entries(want).every(([k, v]) => st[k] === v);
@@ -353,7 +429,8 @@ describe("the running app does what it is told", () => {
     assert.equal((await a.ok("session", "list", "--fields", "id")).length > 0, true, "it keeps running");
     await a.ok("app", "show");
     await until({ visible: true, minimized: false });
-    if (!locked()) {
+    if (locked()) ctx.diagnostic("the screen is locked: macOS minimizes no window, so that part didn't run");
+    else {
       await a.ok("app", "minimize");
       await until({ minimized: true });
       await a.ok("app", "show");
@@ -390,6 +467,30 @@ describe("the running app does what it is told", () => {
   test("app quit answers, then quits", async () => {
     assert.deepEqual(await a.ok("app", "quit"), { ok: true });
     assert.equal(await a.exited, 0);
+  });
+});
+
+// The login item itself. On Windows it is in the registry, which e2e/login.spec.js saves and puts back; on macOS it is a
+// file in the person's home: here, the world's.
+if (DARWIN) describe("Open at Login, written and taken away", () => {
+  let a;
+  before(async () => {
+    a = makeApp();
+    fs.mkdirSync(path.join(a.w.root, "Library"));
+    a.env = { HOME: a.w.root, HANGAR_E2E_LOGIN: "1" };
+    await a.launch();
+  });
+  after(() => a.stop());
+
+  test("app set --open-at-login", async () => {
+    const dir = path.join(a.w.root, "Library/LaunchAgents");
+    const items = () => fs.existsSync(dir) ? fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), "utf8")) : [];
+    assert.deepEqual(items(), []);
+    await a.ok("app", "set", "--open-at-login", "on");
+    assert.equal(items().length, 1);
+    assert.ok(items()[0].includes("--hidden") && /target\/debug\/hangar/i.test(items()[0]), items()[0]);
+    await a.ok("app", "set", "--open-at-login", "off");
+    assert.deepEqual(items(), []);
   });
 });
 

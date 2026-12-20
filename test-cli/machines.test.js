@@ -2,38 +2,19 @@
 // relay (test/relay.js), paired from the command line, and one driven from another with --machine.
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { waitFor } = require("../test/helpers");
 const { addLive, addSession } = require("../test/helpers");
-const { noRelay: skip, startRelay } = require("../test/relay");
-const { makeApp, waitFor } = require("./app");
+const { hostname, makeAccount, words } = require("./app");
 
-let relay;
-const apps = [];
-before(async () => { if (!skip) relay = await startRelay(); });
-after(async () => {
-  for (const a of apps) await a.stop();
-  relay?.stop();
-});
+let account;
+before(async () => { account = await makeAccount(); });
+after(() => account?.stop());
 
-async function machine() {
-  const a = makeApp();
-  apps.push(a);
-  a.env = relay.env(fs.mkdtempSync(path.join(a.w.root, "secrets-")));
-  await a.launch();
-  assert.equal((await a.ok("machine", "list")).link.state, "signed_out");
-  const { url } = await a.ok("machine", "sign-in");
-  // The browser brings the link back by starting the app with it.
-  await a.flag([relay.callback(url)]);
-  return a;
-}
-const until = (a, pred, what) => waitFor(async () => { const s = await a.ok("machine", "list"); return pred(s) && s; }, { timeout: 30000, every: 300 })
-  .catch(async () => { throw new Error(`timed out waiting for ${what}: ${JSON.stringify(await a.ok("machine", "list"))}`); });
-
-test("machines pair from the command line, and one drives another", { skip, timeout: 240000 }, async () => {
+test("machines pair from the command line, and one drives another", { timeout: 240000 }, async () => {
+  const { machine, until } = account;
   const a = await machine();
   const me = await until(a, (s) => s.trust?.state === "member", "the first machine to root the account");
-  assert.deepEqual(me.machines.map((m) => [m.me, m.online, typeof m.name]), [[true, true, "string"]]);
+  assert.deepEqual(me.machines.map((m) => [m.me, m.online, hostname(m.name)]), [[true, true, hostname()]]);
 
   const b = await machine();
   await until(b, (s) => s.trust?.state === "not_paired", "the second to see an account it isn't in");
@@ -88,6 +69,19 @@ test("machines pair from the command line, and one drives another", { skip, time
   // b logged what was done to it, under a's key.
   const { log } = await b.ok("remote", "status");
   assert.ok(log.length >= 2 && log.every((e) => e.device === me.device), JSON.stringify(log));
+
+  // Every command marked for another machine goes there, not to this one: b counts each, refused by its own code or not.
+  const seen = async () => {
+    const r = await b.ok("remote", "status");
+    return { reads: r.reads[0]?.count ?? 0, changes: [...r.log, ...r.denied].length + r.denied.reduce((n, x) => n + x.count - 1, 0) };
+  };
+  for (const cmd of (await a.ok("help", "--json")).filter((x) => x.machine)) {
+    const was = await seen();
+    const r = await a.cli([...words(cmd), "--machine", bKey, "--yes"]);
+    assert.ok(r.code === 0 || r.code === 1, `${cmd.command}: ${r.err}`);
+    const now = await seen();
+    assert.equal(now.reads + now.changes, was.reads + was.changes + 1, `${cmd.command} ${JSON.stringify([was, now])} ${r.err}`);
+  }
 
   // The app's own flags do the same, in plain text.
   const d = await machine();

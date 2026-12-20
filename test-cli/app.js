@@ -1,9 +1,12 @@
 // The real desktop app and the real hangar-cli over a throwaway world, for the specs here. Each world is a single
 // instance of its own (HANGAR_INSTANCE): its commands reach its app, never the installed one nor another spec's.
 const { execFileSync, spawn } = require("node:child_process");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { BIN, DARWIN, ROOT, WIN32, cleanup, makeWorld, stopApp, waitFor } = require("../test/helpers");
+const { noRelay, startRelay } = require("../test/relay");
 
 const EXE = WIN32 ? ".exe" : "";
 // HANGAR_APP_DIR: the folder of a packaged app, instead of the debug build.
@@ -88,4 +91,40 @@ function makeApp() {
 // Whether macOS has the screen locked: no window is minimized then, whoever asks.
 const locked = () => DARWIN && /"CGSSessionScreenIsLocked"\s*=\s*Yes/.test(execFileSync("ioreg", ["-n", "Root", "-d1"], { encoding: "utf8" }));
 
-module.exports = { APP, CLI, locked, makeApp, waitFor };
+// An odahcam account of the spec's own, over a local relay, and its machines: apps signed in to it, each with an
+// identity of its own.
+async function makeAccount() {
+  if (noRelay) throw new Error(noRelay);
+  const relay = await startRelay(), apps = [];
+  return {
+    relay,
+    async machine() {
+      const a = makeApp();
+      apps.push(a);
+      a.env = relay.env(fs.mkdtempSync(path.join(a.w.root, "secrets-")));
+      await a.launch();
+      assert.equal((await a.ok("machine", "list")).link.state, "signed_out");
+      const { url } = await a.ok("machine", "sign-in");
+      // The browser brings the link back by starting the app with it.
+      await a.flag([relay.callback(url)]);
+      return a;
+    },
+    // The machine's view of the account, once it is as `pred` says.
+    until: (a, pred, what) => waitFor(async () => { const s = await a.ok("machine", "list"); return pred(s) && s; }, { timeout: 30000, every: 300 })
+      .catch(async () => { throw new Error(`timed out waiting for ${what}: ${JSON.stringify(await a.ok("machine", "list"))}`); }),
+    async stop() {
+      for (const a of apps) await a.stop();
+      relay.stop();
+    },
+  };
+}
+
+const ID = "0b0e7c1a-1111-4222-8333-944445555666";
+// A value of each kind the help names, and a command's words with these of its arguments given.
+const sample = (v) => v === "SESSION_ID" ? ID : v.startsWith("DAYS") ? "90" : v.startsWith("background|") ? "background" : v.includes("|") ? v.split("|")[0] : "x";
+const words = (c, args = c.args) => [...c.command.split(" "), ...args.flatMap((a) => [...(a.name.startsWith("--") ? [a.name] : []), ...(a.values ? [sample(a.values)] : [])])];
+
+// A machine's name as compared: some systems add the local domain, or change the case.
+const hostname = (n = os.hostname()) => n.split(".")[0].toLowerCase();
+
+module.exports = { APP, CLI, ID, hostname, locked, makeAccount, makeApp, waitFor, words };
