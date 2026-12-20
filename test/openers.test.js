@@ -131,6 +131,9 @@ test("on macOS Terminal or iTerm2 refusing to be driven is said, not reported as
   const r = await resume(s, "zsh:iterm");
   assert.equal(r.status, 500);
   assert.match(r.json.error, /Not authorized/);
+  // The script it would have run doesn't stay behind.
+  const dir = fs.readdirSync(w.root).find((d) => d.startsWith("hangar-"));
+  assert.deepEqual(dir ? fs.readdirSync(path.join(w.root, dir)) : [], []);
 });
 
 // A running session under another terminal app's process: a stand-in for the app (node, run from a path inside its

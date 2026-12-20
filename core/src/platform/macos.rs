@@ -94,12 +94,20 @@ pub(crate) fn script(cwd: &str, body: &str) -> Result<String, String> {
 
 /// A new Terminal window running the script at `path` (see `script`): only the path is typed.
 pub(crate) fn terminal_run(path: &str) -> Result<(), String> {
-    osascript_ok(&format!("tell application \"Terminal\"\ndo script {}\nactivate\nend tell", as_string(path)))
+    run_or_remove(path, osascript_ok(&format!("tell application \"Terminal\"\ndo script {}\nactivate\nend tell", as_string(path))))
 }
 
 /// A new iTerm2 window running the script at `path` (see `script`) as its command, typing nothing.
 pub(crate) fn iterm_run(path: &str) -> Result<(), String> {
-    osascript_ok(&format!("tell application \"iTerm\"\ncreate window with default profile command {}\nactivate\nend tell", as_string(path)))
+    run_or_remove(path, osascript_ok(&format!("tell application \"iTerm\"\ncreate window with default profile command {}\nactivate\nend tell", as_string(path))))
+}
+
+/// A script the app wasn't driven to run (it may not be driven, say) removes nothing itself: it goes here.
+fn run_or_remove(path: &str, r: Result<(), String>) -> Result<(), String> {
+    if r.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    r
 }
 
 /// Brings forward the iTerm2 session on `tty`, if iTerm2 runs and has it (asking a stopped iTerm2 would start it).
