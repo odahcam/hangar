@@ -218,7 +218,9 @@ pub(crate) const COMMANDS: &[Command] = &[
     cmd("detection status", Api("GET", "classifier"), "When done detection last ran and runs next, and the login it uses", &[]),
     cmd("detection run", Api("POST", "classify"), "Runs done detection now (it sends closed sessions' last messages to Claude Haiku)", &[]),
     cmd("detection set", Api("PATCH", "classifier"), "Changes the Claude login done detection uses", &[
-        field("--account", Kind::Text, "account", "an account's folder, or own: each session's own account").required(),
+        field("--account", Kind::Text, "account", "an account's folder, or own: each session's own account")
+            .required()
+            .confirm(None, "done detection sends the sessions' prompts to Claude under that login, and spends its usage"),
     ]),
     cmd("insights show", Api("GET", "insights"), "Memory, pending work, prompts, costs and storage", &[]),
     cmd("tab close-idle", Api("POST", "close-idle-tabs"), "Closes the terminal's idle tabs", &[])

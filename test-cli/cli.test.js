@@ -337,9 +337,11 @@ describe("the running app does what it is told", () => {
     await a.ok("suggestion", "dismiss", no.id);
     const [y, n] = [await a.session(yes.id), await a.session(no.id)];
     assert.deepEqual([y.status, y.doneBy, n.status, n.suggestion], ["done", "suggestion", "todo", null]);
-    await a.ok("detection", "set", "--account", a.w.claude);
+    // The login done detection sends prompts under, and spends: only with the person's yes.
+    assert.equal((await a.cli(["detection", "set", "--account", a.w.claude])).code, 3);
+    await a.ok("detection", "set", "--account", a.w.claude, "--yes");
     assert.equal((await a.ok("detection", "status")).account, a.w.claude);
-    await a.ok("detection", "set", "--account", "own");
+    await a.ok("detection", "set", "--account", "own", "--yes");
     assert.equal((await a.ok("detection", "status")).account, "own");
   });
 
