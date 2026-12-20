@@ -1,5 +1,10 @@
 # Decisions
 
+## Core and tests
+
+- A new database is created in one commit, not one per table: each commit waits for the disk, and one per table took about a second on Windows, past the suites' 15 s with the disk busy.
+- `startServer` (`test/helpers.js`) stops a server that doesn't come up. Left running, its pipes would keep the test run from ending, the likely reason a Windows job sat until GitHub's six hours were up.
+
 ## Machines and herdr
 
 - Every machine runs its own Hangar. Each Hangar notes and restores the herdr terminals of its own machine only; another machine's terminals (`machine/t7` in hc) are left to that machine's Hangar.
