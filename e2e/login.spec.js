@@ -249,6 +249,16 @@ test.describe("the login item, the person's own", () => {
     await expect(box).toBeChecked();
   });
 
+  test("hangar-cli's Open at Login writes the login item and takes it away, like the menu's", async () => {
+    const instance = "login" + path.basename(w.root).replace(/[^A-Za-z0-9]/g, "");
+    app = await start([], { HANGAR_E2E_LOGIN: "1", HANGAR_INSTANCE: instance });
+    const set = (v) => execFileSync(path.join(path.dirname(APP), "hangar-cli.exe"), ["app", "set", "--open-at-login", v], { env: { ...process.env, HANGAR_INSTANCE: instance } });
+    set("on");
+    await waitFor(() => /--hidden/.test(ours()?.data ?? ""));
+    set("off");
+    await waitFor(() => !ours());
+  });
+
   test("a login item from before --hidden is written again with it", async () => {
     app = await start([], { HANGAR_E2E_LOGIN: "1" });
     await app.menu("login");

@@ -15,13 +15,15 @@
     "build:core": "cargo build -q -p hangar-core --bins",
     "build:app": "node scripts/sidecar.js debug && cargo build -q -p hangar",
     "pretest": "npm run build:core",
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/*.test.js && node --test test/cloud/*.test.js",
     "pretest:e2e": "npm run build:core",
     "test:e2e": "playwright test --project=web",
     "pretest:desktop": "npm run build:app",
     "test:desktop": "playwright test --project=desktop",
+    "pretest:cli": "npm run build:app",
+    "test:cli": "node --test --test-timeout=240000 test-cli/*.test.js",
     "test:build": "node --test test-build/*.test.js",
-    "test:all": "npm test && npm run test:e2e && npm run test:desktop && npm run test:build"
+    "test:all": "npm test && npm run test:e2e && npm run test:desktop && npm run test:cli && npm run test:build"
   },
   "devDependencies": {
     "@playwright/test": "1.48.2",
