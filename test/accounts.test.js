@@ -3,7 +3,7 @@ const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { DARWIN, makeWorld, addAccount, addSession, appendTurns, addLive, calls, startServer, cleanup } = require("./helpers");
+const { DARWIN, ran, makeWorld, addAccount, addSession, appendTurns, addLive, calls, startServer, cleanup } = require("./helpers");
 
 let w, srv;
 beforeEach(() => { w = makeWorld(); });
@@ -45,8 +45,8 @@ test("resuming opens claude under the session's own account", { skip: !DARWIN },
   const s = addSession(w, { claude: personal, turns: [{ user: "a" }] });
   srv = await startServer(w);
   await srv.api("POST", `/api/resume/${s.id}`);
-  const script = calls(w, "osascript").map((c) => c.script).find((x) => x.includes("do script"));
-  assert.ok(script.includes(`hangar-resume' '${s.id}' '--config' '${personal}'`), script);
+  const { run } = ran(w);
+  assert.ok(run.includes(`hangar-resume' '${s.id}' '--config' '${personal}'`), run);
 });
 
 test("an account can be renamed and recolored; a bad color is refused", async () => {

@@ -4,7 +4,11 @@
 // not be driven.
 const fs = require("node:fs");
 const script = process.argv[3] ?? "";
-fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ bin: "osascript", script }) + "\n");
+// What a window was asked to run: the script whose path Terminal types (do script) or iTerm2 runs (command), as it
+// stands when asked (the real one removes itself once it runs).
+const ran = script.match(/(?:do script|command) "([^"]+)"/)?.[1];
+const run = ran && ran.startsWith("/") && fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : undefined;
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ bin: "osascript", script, run }) + "\n");
 const fail = process.env.FAKE_OSASCRIPT_FAIL;
 if (fail && script.includes(`application "${fail}"`)) {
   process.stderr.write(`Not authorized to send Apple events to ${fail}.`);
