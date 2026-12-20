@@ -36,12 +36,66 @@ test("the hook goes into the account's settings.json beside its other settings a
   assert.equal(ours().length, 1);
   assert.equal(ours()[0].type, "command");
   assert.ok(ours()[0].command.includes(path.basename(RESUME)), ours()[0].command);
+  // SessionEnd too, beside the person's own.
+  const ends = () => (settings().hooks?.SessionEnd ?? []).flatMap((g) => g.hooks).filter((h) => h.command.includes("--session-end"));
+  assert.equal(ends().length, 1);
+  assert.ok(ends()[0].command.includes(path.basename(RESUME)) && !ends()[0].command.includes("--session-start"), ends()[0].command);
   // Twice is still once.
   await setHook(true);
   assert.equal(ours().length, 1);
+  assert.equal(ends().length, 1);
   await setHook(false);
   assert.equal(await hookOn(), false);
   assert.deepEqual(settings(), { model: "opus", hooks: { SessionStart: [mine], Stop: [mine] } });
+});
+
+// The SessionStart hook tells the terminal how to bring the session back (OSC 7577); SessionEnd clears it when the
+// person quits. Claude Code runs hooks without a controlling terminal: the sequence goes to claude's own. Here `script`
+// gives a stand-in claude a terminal and records what reaches it.
+const DARWIN = process.platform === "darwin";
+const crypt = (s) => crypto.createHash("sha256").update(s).digest("hex");
+const b64 = (s) => Buffer.from(s).toString("base64");
+function underTerminal(event, input, token = "t".repeat(32)) {
+  const rec = path.join(w.root, `tty-${event}.txt`);
+  // The stand-in notes itself as Claude Code does, then runs the hook as a child with no terminal of its own.
+  const code = `const fs = require("fs"), cp = require("child_process");
+    fs.writeFileSync(${JSON.stringify(path.join(w.claude, "sessions"))} + "/" + process.pid + ".json", JSON.stringify({ pid: process.pid, sessionId: ${JSON.stringify(input.session_id)} }));
+    const r = cp.spawnSync(${JSON.stringify(RESUME)}, [${JSON.stringify(event)}], { input: ${JSON.stringify(JSON.stringify(input))}, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    console.log("PID=" + process.pid + " OUT=" + JSON.stringify(String(r.stdout)));`;
+  // script wants a stdin it can query, or none at all.
+  spawnSync("script", ["-q", rec, process.execPath, "-e", code], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, OSC7577_TOKEN: token, CLAUDE_CONFIG_DIR: w.claude } });
+  const out = fs.readFileSync(rec, "latin1");
+  return { out, pid: out.match(/PID=(\d+)/)?.[1], token };
+}
+
+test("SessionStart tells claude's terminal how to bring the session back, signed with its token", { skip: !DARWIN && "script's options are macOS's" }, () => {
+  const id = crypto.randomUUID();
+  const { out, pid, token } = underTerminal("--session-start", { session_id: id, cwd: "/w/it's here" });
+  assert.match(out, /OUT=""/, "nothing on the hook's own output");
+  const seq = out.match(/\x1b\]7577;([^\x1b]*):mac=([0-9a-f]{64})\x1b\\/);
+  assert.ok(seq, out);
+  const [, body, mac] = seq;
+  assert.equal(mac, crypt(`${body}:${token}`));
+  const pairs = Object.fromEntries(body.split(":").map((p) => p.split(/=(.*)/s).slice(0, 2)));
+  assert.equal(pairs.pid, pid, "for the claude it runs under");
+  assert.equal(pairs.argv, [RESUME, id, "--config", w.claude].map(b64).join(","));
+  assert.equal(pairs.cwd, b64("/w/it's here"));
+});
+
+test("SessionEnd clears it when the person quits, and leaves it for any other end", { skip: !DARWIN && "script's options are macOS's" }, () => {
+  const id = crypto.randomUUID();
+  const quit = underTerminal("--session-end", { session_id: id, reason: "prompt_input_exit" });
+  const seq = quit.out.match(/\x1b\]7577;([^\x1b]*):mac=([0-9a-f]{64})\x1b\\/);
+  assert.ok(seq, quit.out);
+  assert.match(seq[1], new RegExp(`^pid=${quit.pid}:time=\\d+:clear=1$`));
+  assert.equal(seq[2], crypt(`${seq[1]}:${quit.token}`));
+  for (const reason of ["other", "clear"]) {
+    assert.doesNotMatch(underTerminal("--session-end", { session_id: id, reason }).out, /\x1b\]7577;/, reason);
+  }
+});
+
+test("without the terminal's token nothing is sent", { skip: !DARWIN && "script's options are macOS's" }, () => {
+  assert.doesNotMatch(underTerminal("--session-start", { session_id: crypto.randomUUID(), cwd: "/w" }, "").out, /\x1b\]7577;/);
 });
 
 test("removing the hook from a settings.json that only had it leaves no empty hooks behind", async () => {

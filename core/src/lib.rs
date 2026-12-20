@@ -13,6 +13,7 @@ mod herdr;
 pub mod hook;
 mod insights;
 mod open;
+mod osc7577;
 pub mod platform;
 mod proc;
 mod remote;
