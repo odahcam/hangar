@@ -47,7 +47,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: npm ci
-      # test/cloud.test.js and test-cli/ run the relay under wrangler dev; the first skips without it, the second fails.
+      # test/cloud/ and test-cli/ run the relay under wrangler dev; the first skips without it, the second fails.
       - name: Relay deps (remote control end to end)
         run: npm ci
         working-directory: cloud

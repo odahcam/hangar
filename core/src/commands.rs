@@ -331,7 +331,7 @@ pub(crate) fn uncovered(method: &str, path: &str, body: &str, ok: bool) -> Optio
     let Ok(Value::Object(sent)) = serde_json::from_str::<Value>(body) else { return None };
     let takes = |k: &str| {
         cmds.iter().any(|c| {
-            c.call == Call::Join
+            (c.call == Call::Join && k == "code")
                 || c.fixed.iter().any(|(f, _)| *f == k)
                 || c.args.iter().any(|a| matches!(a.to, Into::Body(f) | Into::List(f) if f == k))
         })
@@ -653,7 +653,9 @@ mod tests {
             assert!(e.contains(why), "{line}: {e}");
         }
         assert!(usage(&format!("session set {ID}")).contains("nothing to change"));
-        assert!(usage(&format!("session resume {ID} --herdr space:")).contains("new-space"));
+        for place in ["space:", "tab:", "nowhere", "window:w1"] {
+            assert!(usage(&format!("session resume {ID} --herdr {place}")).contains("new-space"), "{place}");
+        }
     }
 
     #[test]
@@ -687,6 +689,10 @@ mod tests {
     fn a_route_or_field_without_a_command_is_refused() {
         assert_eq!(uncovered("PATCH", "/api/app", r#"{"openAtLogin":true}"#, true), None);
         assert!(uncovered("PATCH", "/api/app", r#"{"newSetting":true}"#, true).unwrap().contains("newSetting"));
+        for path in [format!("/api/session/{ID}"), "/api/cloud/join".into()] {
+            let method = if path.ends_with("join") { "POST" } else { "PATCH" };
+            assert!(uncovered(method, &path, r#"{"newField":1}"#, true).unwrap().contains("newField"), "{path}");
+        }
         assert!(uncovered("POST", "/api/new-thing", "", true).unwrap().contains("new-thing"));
         assert!(uncovered("POST", "/api/cloud/new-thing", "", true).unwrap().contains("cloud/new-thing"));
         // Refused anyway: the route's own error is what's shown.
@@ -707,6 +713,13 @@ mod tests {
             assert_eq!(one.contains("--yes"), c.asks(), "{}", c.name);
             assert_eq!(one.contains("--machine"), c.remote(), "{}", c.name);
         }
+        // A command's help, whole: what it does, how it is written, each argument, what it needs.
+        assert_eq!(
+            help("hangar-cli", &words("session transfer")).unwrap(),
+            "Copies a closed session to another account, or moves it\n\nusage: hangar-cli session transfer <id> --to TEXT [--remove]\n\n  id\n      the session\n  --to TEXT\n      the account's folder\n  --remove\n      move: delete it from the account it is in\n      needs --yes: deletes the session's files from the account it is in, once copied\n"
+        );
+        assert_eq!(help("hangar-cli", &words("app show")).unwrap(), "Shows the window\n\nusage: hangar-cli app show\n");
+        assert!(help("hangar-cli", &words("session order")).unwrap().contains("usage: hangar-cli session order <id>...\n"));
         let group = help("hangar-cli", &words("herdr")).unwrap();
         assert!(group.contains("herdr restore") && !group.contains("session list"));
         assert!(help("hangar-cli", &words("nothing")).is_none() && help("hangar-cli", &words("herdr nothing")).is_none());

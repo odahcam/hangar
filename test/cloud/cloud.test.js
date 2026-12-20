@@ -1,12 +1,13 @@
 // Remote control end to end on one machine: the relay (cloud/, under wrangler dev), a stand-in auth.odahcam.com that
 // signs real tokens, and two Hangars with identities of their own. The first roots the account's device chain, the
-// second pairs with a code, and then one drives the other through the relay.
+// second pairs with a code, and then one drives the other through the relay. In a folder of its own because `npm test`
+// runs it after the others: beside them, the relay slows a Windows runner enough to fail the ones that wait on a process.
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { makeWorld, addSession, startServer, cleanup } = require("./helpers");
-const { noRelay: skip, startRelay } = require("./relay");
+const { makeWorld, addSession, startServer, cleanup } = require("../helpers");
+const { noRelay: skip, startRelay } = require("../relay");
 
 let relay;
 const worlds = [], servers = [];

@@ -14,7 +14,7 @@
     "build:core": "cargo build -q -p hangar-core --bins",
     "build:app": "node scripts/sidecar.js debug && cargo build -q -p hangar",
     "pretest": "npm run build:core",
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/*.test.js && node --test test/cloud/*.test.js",
     "pretest:e2e": "npm run build:core",
     "test:e2e": "playwright test --project=web",
     "pretest:desktop": "npm run build:app",
