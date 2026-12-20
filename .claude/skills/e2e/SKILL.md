@@ -25,4 +25,6 @@ No skip by target, only by OS feature (e.g. Terminal.app tabs). Commands: `npm r
   - `srv.fail(page, prefix, error)`: calls under `prefix` fail with `{ error }`.
   - `srv.init(page, fn)`: a script at the start of every document (storage set before the UI reads it). Never
     `page.addInitScript`: on desktop it lands on the wrong page.
+- Never point a test world's `HANGAR_HC` at the real `hc`: the world doesn't know the person's sessions, so its Hangar
+  drops the notes on their herdr terminals. Use the stand-in, `test/bin/hc.js`.
 - A test for a bug must fail without the fix: `git stash push <the fix's files>`, run it, `git stash pop`.
