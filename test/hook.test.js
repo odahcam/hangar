@@ -1,12 +1,13 @@
-// The SessionStart hook, per account: installed in and removed from the account's settings.json beside the person's
-// own settings and hooks, and the helper it runs noting the session on the hc terminal claude runs in.
+// The session hooks, per account: installed in and removed from the account's settings.json beside the person's own
+// settings and hooks; the helper they run telling claude's terminal how to bring the session back, and noting the
+// session on the hc terminal claude runs in.
 const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
-const { BIN, RESUME, WIN32, makeWorld, calls, startServer, cleanup } = require("./helpers");
+const { BIN, RESUME, WIN32, makeWorld, calls, startServer, cleanup, waitFor } = require("./helpers");
 
 let w, srv, hcFile;
 beforeEach(() => { w = makeWorld(); hcFile = path.join(w.root, "hc.json"); fs.writeFileSync(hcFile, "[]"); });
@@ -96,6 +97,26 @@ test("SessionEnd clears it when the person quits, and leaves it for any other en
 
 test("without the terminal's token nothing is sent", { skip: !DARWIN && "script's options are macOS's" }, () => {
   assert.doesNotMatch(underTerminal("--session-start", { session_id: crypto.randomUUID(), cwd: "/w" }, "").out, /\x1b\]7577;/);
+});
+
+// An earlier Hangar installed SessionStart alone: the hooks are written again as this one writes them, SessionEnd too.
+test("hooks installed before SessionEnd existed get it when Hangar starts", async () => {
+  const old = { hooks: [{ type: "command", command: "'/Old/Hangar.app/Contents/MacOS/hangar-resume' --session-start" }] };
+  fs.writeFileSync(settingsFile(), JSON.stringify({ model: "opus", hooks: { SessionStart: [mine, old] } }));
+  srv = await start();
+  const end = () => (settings().hooks?.SessionEnd ?? []).flatMap((g) => g.hooks).some((h) => h.command.includes("--session-end"));
+  await waitFor(end);
+  assert.equal(ours().length, 1);
+  assert.ok(ours()[0].command.includes(path.basename(RESUME)) && !ours()[0].command.includes("/Old/"), ours()[0].command);
+  assert.deepEqual(settings().hooks.SessionStart[0], mine);
+  assert.equal(settings().model, "opus");
+});
+
+test("an account without the hooks gets none when Hangar starts", async () => {
+  fs.writeFileSync(settingsFile(), JSON.stringify({ model: "opus" }));
+  srv = await start();
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual(settings(), { model: "opus" });
 });
 
 test("removing the hook from a settings.json that only had it leaves no empty hooks behind", async () => {

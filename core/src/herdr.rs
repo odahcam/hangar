@@ -213,10 +213,28 @@ impl Hangar {
     /// The tick runs whatever the settings say now: each pass reads them, so a change applies without a restart.
     pub fn spawn_herdr(self: &Arc<Self>) {
         let h = Arc::clone(self);
-        std::thread::spawn(move || loop {
-            h.herdr_tick();
-            std::thread::sleep(TICK);
+        std::thread::spawn(move || {
+            h.refresh_hooks();
+            loop {
+                h.herdr_tick();
+                std::thread::sleep(TICK);
+            }
         });
+    }
+
+    /// The hooks installed in each account, written again as this Hangar writes them: an earlier install's had
+    /// SessionStart alone, or another path to the helper.
+    fn refresh_hooks(&self) {
+        if !self.herdr_on() {
+            return;
+        }
+        let hc = self.herdr_hc_path();
+        let accounts = self.accounts_in(&self.db()).unwrap_or_default();
+        for a in accounts.into_iter().filter(|a| crate::hook::installed(&a.dir)) {
+            if let Err(crate::ApiError(_, e)) = crate::hook::set(&a.dir, true, hc.as_deref()) {
+                eprintln!("hooks: {}: {e}", a.dir.display());
+            }
+        }
     }
 
     /// herdr is an opener: the integration is on and hc answers. What hc said is kept a few seconds: every Resume and
