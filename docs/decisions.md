@@ -1,5 +1,16 @@
 # Decisions
 
+## Command line and skills
+
+- Every Hangar control has a command, and the repository's skills do through them all that Hangar does. The design asks for little upkeep: a skill points at the tool and its help instead of listing commands, and a change to a feature updates the command line and the skills with it.
+- The commands are one table (`core/src/commands.rs`) that the parser, the help and the routing read. A route, body field or menu item without a command, or a declared exception with its reason, fails in debug builds and in the tests.
+- The tool is `hangar-cli`, a console program beside the app's executable: on Windows a shell neither waits for a GUI program nor gets its output. `Hangar --offer` and `--pair` keep working.
+- The running app does the work, reached the way `--offer` already reached it (a reply file and the single instance). With Hangar closed a command starts it, without its window.
+- Answers are JSON, the same the API gives; there is no second format to keep up.
+- What ends, removes or opens something up (closing a session, removing an account or machine, turning remote control on…) doesn't run without `--yes`, and the skill asks the person before using it.
+- Another machine is reached with `--machine`, through the relay, only for what that machine already lets a paired device do (`core/src/remote.rs`).
+- The pairing code is read from stdin only, and no command prints it but the one that made it.
+
 ## Core and tests
 
 - A new database is created in one commit, not one per table: each commit waits for the disk, and one per table took about a second on Windows, past the suites' 15 s with the disk busy.

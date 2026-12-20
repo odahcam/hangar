@@ -3,10 +3,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use hangar_core::cloud::oauth::AuthError;
-use hangar_core::{Config, Hangar};
+use hangar_core::commands::menu as item;
+use hangar_core::{Config, Hangar, Reply};
+use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_opener::OpenerExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,18 +44,113 @@ fn open_link(app: &AppHandle, url: &str) {
 
 /// The UI's whole API: `api(method, path, body)` resolves to the JSON body or rejects with its `error`.
 #[tauri::command(async)]
-fn api(app: AppHandle, hangar: tauri::State<'_, Arc<Hangar>>, method: String, path: String, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
-    let login = body.as_ref().and_then(|b| b["openAtLogin"].as_bool());
-    let body = body.map(|b| b.to_string()).unwrap_or_default();
-    let r = hangar.handle(&method, &path, &body);
+fn api(app: AppHandle, method: String, path: String, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    let r = call(&app, &method, &path, &body.map(|b| b.to_string()).unwrap_or_default());
     if r.status < 400 {
-        // Open at Login from Settings: the core kept the choice, the login item follows it.
-        if let (true, Some(on)) = (method == "PATCH" && path == "/api/app", login) {
-            set_login_item(&app, on);
-        }
         Ok(r.body)
     } else {
         Err(r.body["error"].as_str().map_or_else(|| r.status.to_string(), String::from))
+    }
+}
+
+/// The core's API, for the page and for commands.
+fn call(app: &AppHandle, method: &str, path: &str, body: &str) -> Reply {
+    let r = app.state::<Arc<Hangar>>().handle(method, path, body);
+    // Open at Login from Settings: the core kept the choice, the login item follows it.
+    if r.status < 400 && method == "PATCH" && path == "/api/app" {
+        if let Some(on) = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|b| b["openAtLogin"].as_bool()) {
+            set_login_item(app, on);
+        }
+    }
+    r
+}
+
+/// The app for the commands (core/src/cli.rs), each answered on a thread of its own: one may come, or start the app,
+/// before its core, window and page are there, and waits for them.
+struct Commands(AppHandle);
+
+const START_WAIT: Duration = Duration::from_secs(30);
+
+fn wait_for<T>(mut get: impl FnMut() -> Option<T>) -> Option<T> {
+    let end = Instant::now() + START_WAIT;
+    loop {
+        if let Some(v) = get() {
+            return Some(v);
+        }
+        if Instant::now() > end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+impl Commands {
+    fn window(&self) -> Result<WebviewWindow, String> {
+        wait_for(|| self.0.get_webview_window("main")).ok_or_else(|| "no window".into())
+    }
+
+    /// What the expression `js` gives in the page, once its script is in.
+    fn page(&self, js: &str) -> Result<Value, String> {
+        let w = self.window()?;
+        // As text, which comes back the same from both webviews.
+        let js = format!("(() => {{ try {{ const r = ({js}); return JSON.stringify([r ?? null]); }} catch {{ return ''; }} }})()");
+        let text = wait_for(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            w.eval_with_callback(format!("typeof showView === 'function' ? {js} : ''"), move |r| drop(tx.send(r))).ok()?;
+            let r = rx.recv_timeout(Duration::from_secs(5)).ok()?;
+            serde_json::from_str::<String>(&r).ok().filter(|s| !s.is_empty())
+        });
+        let v: Value = serde_json::from_str(&text.ok_or("the window's page didn't load")?).map_err(|e| e.to_string())?;
+        Ok(v[0].clone())
+    }
+}
+
+impl hangar_core::cli::App for Commands {
+    fn hangar(&self) -> Arc<Hangar> {
+        self.0.state::<Arc<Hangar>>().inner().clone()
+    }
+
+    fn api(&self, method: &str, path: &str, body: &str) -> Reply {
+        call(&self.0, method, path, body)
+    }
+
+    fn act(&self, action: &str, value: Option<&str>) -> Result<Value, String> {
+        let app = &self.0;
+        let value = Value::from(value.unwrap_or_default());
+        let said = |e: tauri::Error| e.to_string();
+        match action {
+            "status" => {
+                let (w, page) = (self.window()?, self.page("{ view, language: LOCALE }")?);
+                return Ok(json!({ "version": app.package_info().version.to_string(), "visible": w.is_visible().map_err(said)?,
+                    "minimized": w.is_minimized().map_err(said)?, "view": page["view"], "language": page["language"] }));
+            }
+            "show" => self.window().map(|_| show_main(app))?,
+            "hide" => self.window()?.hide().map_err(said)?,
+            "minimize" => self.window()?.minimize().map_err(said)?,
+            // After the answer: a page going away may take it along.
+            "reload" => drop(self.page("setTimeout(() => location.reload())")?),
+            "language" => drop(self.page(&format!("setTimeout(() => setLocale({value}))"))?),
+            "view" => {
+                self.page(&format!("showView({value})"))?;
+                show_main(app);
+            }
+            "quit" => {
+                // The answer goes out first.
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(500));
+                    app.exit(0);
+                });
+            }
+            _ => return Err(format!("unknown action {action}")),
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    fn changed(&self) {
+        if let Some(w) = self.0.get_webview_window("main") {
+            let _ = w.eval("window.commandRan?.()");
+        }
     }
 }
 
@@ -60,9 +158,9 @@ fn api(app: AppHandle, hangar: tauri::State<'_, Arc<Hangar>>, method: String, pa
 struct LoginItem(std::sync::Mutex<Vec<CheckMenuItem<Wry>>>);
 
 fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, CheckMenuItem<Wry>)> {
-    let login = CheckMenuItem::with_id(app, "login", "Open at Login", true, false, None::<&str>)?;
-    let reload = MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?;
-    let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+    let login = CheckMenuItem::with_id(app, item("login"), "Open at Login", true, false, None::<&str>)?;
+    let reload = MenuItem::with_id(app, item("reload"), "Reload", true, Some("CmdOrCtrl+R"))?;
+    let settings = MenuItem::with_id(app, item("settings"), "Settings…", true, Some("CmdOrCtrl+,"))?;
     let sep = || PredefinedMenuItem::separator(app);
     let view = Submenu::with_items(app, "View", true, &[&reload])?;
     #[cfg(target_os = "macos")]
@@ -225,7 +323,10 @@ fn show_main(app: &AppHandle) {
         if w.is_minimized().unwrap_or(false) {
             let _ = w.unminimize();
         }
-        let _ = w.set_focus();
+        // An off-screen test instance never takes the keyboard from whoever is at the computer.
+        if std::env::var_os("HANGAR_WINDOW_OFFSCREEN").is_none() {
+            let _ = w.set_focus();
+        }
     }
 }
 
@@ -268,9 +369,9 @@ fn e2e_menu(app: AppHandle, id: String) {
 #[cfg(windows)]
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-    let open = MenuItem::with_id(app, "tray-open", "Open Hangar", true, None::<&str>)?;
-    let login = CheckMenuItem::with_id(app, "tray-login", "Open at Login", true, login_enabled(app), None::<&str>)?;
-    let quit = MenuItem::with_id(app, "tray-quit", "Quit", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, item("tray-open"), "Open Hangar", true, None::<&str>)?;
+    let login = CheckMenuItem::with_id(app, item("tray-login"), "Open at Login", true, login_enabled(app), None::<&str>)?;
+    let quit = MenuItem::with_id(app, item("tray-quit"), "Quit", true, None::<&str>)?;
     app.state::<LoginItem>().0.lock().unwrap_or_else(|e| e.into_inner()).push(login.clone());
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("Hangar")
@@ -289,22 +390,22 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
-    // `Hangar --offer` / `--pair <code>`: a command that asks the running app (see core/src/cli.rs).
+    // `Hangar --offer` / `--pair`: a command that asks the running app (see core/src/cli.rs).
     if let Some(code) = hangar_core::cli::client() {
         std::process::exit(code);
     }
-    let hangar = Hangar::open(Config::from_env()).unwrap_or_else(|e| {
-        eprintln!("hangar: {e}");
-        std::process::exit(1);
-    });
-    hangar.spawn_background();
     // Test instances run side by side on throwaway data: no single instance, no device identity in the real keychain.
-    let test_instance = std::env::var_os("HANGAR_WEBVIEW_DATA").is_some();
+    // One with a name (HANGAR_INSTANCE) is the single instance of that name: commands given the same name reach it, and
+    // never the installed app.
+    let name = std::env::var("HANGAR_INSTANCE").ok().filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let test_instance = std::env::var_os("HANGAR_WEBVIEW_DATA").is_some() || name.is_some();
+    let single = !test_instance || name.is_some();
+    let mut context = tauri::generate_context!();
+    if let Some(n) = name {
+        context.config_mut().identifier = format!("{}.{n}", context.config().identifier);
+    }
     // Started by the login item: how it comes up is Settings' to say (in the tray, the window minimized, or shown).
     let from_login = std::env::args().any(|a| a == HIDDEN);
-    let login_start = if from_login { hangar.login_start() } else { "window".into() };
-    let hidden = login_start == "tray";
-    let minimized = login_start == "minimized";
     let login_item = !test_instance || std::env::var_os("HANGAR_E2E_LOGIN").is_some();
     LOGIN_ITEM.store(login_item, Ordering::SeqCst);
     #[cfg(debug_assertions)]
@@ -313,11 +414,23 @@ fn main() {
     let handlers: fn(tauri::ipc::Invoke<Wry>) -> bool = tauri::generate_handler![api];
 
     let mut app = tauri::Builder::default();
-    if !test_instance {
-        // First: a second launch (on Windows, how a hangar:// link arrives; a pairing command) hands its arguments to
-        // this instance and quits.
+    if single {
+        // First: a second launch (on Windows, how a hangar:// link arrives; a command) hands its arguments to this
+        // instance and quits.
         app = app.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if hangar_core::cli::serve(&app.state::<Arc<Hangar>>(), &argv) {
+            if app.try_state::<Arc<Hangar>>().is_none() {
+                // Still starting, its core not open yet: a command waits for it; the window is about to show anyway.
+                if hangar_core::cli::launched(&argv) {
+                    let app = app.clone();
+                    std::thread::spawn(move || {
+                        if wait_for(|| app.try_state::<Arc<Hangar>>().map(drop)).is_some() {
+                            hangar_core::cli::serve(Commands(app), &argv);
+                        }
+                    });
+                }
+                return;
+            }
+            if hangar_core::cli::serve(Commands(app.clone()), &argv) {
                 return;
             }
             for a in argv.iter().skip(1) {
@@ -328,28 +441,41 @@ fn main() {
             }
         }));
     }
-    let mut app = app.plugin(tauri_plugin_deep_link::init()).plugin(tauri_plugin_opener::init());
-    // Off-screen test instances must neither restore nor overwrite the real window position, unless given a file of
-    // their own (HANGAR_WINDOW_STATE, absolute: it replaces the config dir's).
-    let state_file = std::env::var("HANGAR_WINDOW_STATE").ok();
-    if std::env::var_os("HANGAR_WINDOW_OFFSCREEN").is_none() || state_file.is_some() {
-        // Whether the window shows is the launch's to say (HIDDEN), not the last session's.
-        let mut state = tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::all() - StateFlags::VISIBLE);
-        if let Some(f) = state_file {
-            state = state.with_filename(f);
-        }
-        if hidden {
-            state = state.skip_initial_state("main");
-            STATE_PENDING.store(true, Ordering::SeqCst);
-        }
-        app = app.plugin(state.build());
-    }
-    app
-        .manage(hangar)
+    #[allow(unused_mut)]
+    let mut app = app
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(handlers)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .setup(move |app| {
             let handle = app.handle().clone();
+            // Once this is the only instance: a second launch (every command is one) quit in the plugin above, without
+            // reading the transcripts and the database for nothing.
+            let hangar = Hangar::open(Config::from_env()).unwrap_or_else(|e| {
+                eprintln!("hangar: {e}");
+                std::process::exit(1);
+            });
+            hangar.spawn_background();
+            let login_start = if from_login { hangar.login_start() } else { "window".into() };
+            // A command that had to start Hangar gets its answer, not a window.
+            let hidden = login_start == "tray" || hangar_core::cli::launched(&std::env::args().collect::<Vec<_>>());
+            let minimized = login_start == "minimized";
+            app.manage(hangar);
+            // Off-screen test instances must neither restore nor overwrite the real window position, unless given a
+            // file of their own (HANGAR_WINDOW_STATE, absolute: it replaces the config dir's).
+            let state_file = std::env::var("HANGAR_WINDOW_STATE").ok();
+            if std::env::var_os("HANGAR_WINDOW_OFFSCREEN").is_none() || state_file.is_some() {
+                // Whether the window shows is the launch's to say (HIDDEN), not the last session's.
+                let mut state = tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::all() - StateFlags::VISIBLE);
+                if let Some(f) = state_file {
+                    state = state.with_filename(f);
+                }
+                if hidden {
+                    state = state.skip_initial_state("main");
+                    STATE_PENDING.store(true, Ordering::SeqCst);
+                }
+                handle.plugin(state.build())?;
+            }
             if STATE_PENDING.load(Ordering::SeqCst) {
                 if let Ok(dir) = handle.path().app_config_dir() {
                     let _ = SAVED_STATE.set(std::fs::read(dir.join(handle.filename())).ok());
@@ -364,8 +490,17 @@ fn main() {
                 }
                 // Only the one instance notes herdr's terminals.
                 hangar.spawn_herdr();
-                // Started by a pairing command when the app wasn't running.
-                hangar_core::cli::serve(&hangar, &std::env::args().collect::<Vec<_>>());
+            }
+            // The CLI suite points a test instance at a local relay and identity stand-in (see hangar-server.rs).
+            #[cfg(debug_assertions)]
+            if test_instance && std::env::var_os("HANGAR_TEST_CLOUD").is_some() {
+                if let Err(e) = app.state::<Arc<Hangar>>().start_cloud() {
+                    eprintln!("cloud: {e}");
+                }
+            }
+            // Started by a command when the app wasn't running.
+            if single {
+                hangar_core::cli::serve(Commands(handle.clone()), &std::env::args().collect::<Vec<_>>());
             }
             // macOS delivers links as events; on Windows the installer registers the scheme, and a dev build
             // registers it here.
@@ -391,7 +526,7 @@ fn main() {
                 refresh_login_item(&handle);
             }
             #[cfg(windows)]
-            if !test_instance {
+            if single {
                 build_tray(&handle)?;
             }
 
@@ -401,6 +536,12 @@ fn main() {
             // (on Windows, its own WebView2 browser process and DevTools port).
             if let Some(dir) = std::env::var_os("HANGAR_WEBVIEW_DATA") {
                 builder = builder.data_directory(dir.into());
+                // macOS has no such folder: every instance would share one storage (with the installed app's, for a
+                // packaged build), where only the first one's writes last. In memory, each has its own.
+                #[cfg(target_os = "macos")]
+                {
+                    builder = builder.incognito(true);
+                }
             }
             // ...and must not flood the desktop: off screen, unfocused, out of the taskbar. Still "visible", so the
             // webview isn't throttled the way a hidden window would be.
@@ -479,22 +620,27 @@ fn main() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("error while building Hangar")
-        .run(|app, event| match event {
-            // Never shown: window-state just saved the hidden window's default size (its exit handler runs before
-            // this one) over the state it was waiting to restore; that state goes back.
-            tauri::RunEvent::Exit if STATE_PENDING.load(Ordering::SeqCst) => {
-                if let (Ok(dir), Some(saved)) = (app.path().app_config_dir(), SAVED_STATE.get()) {
-                    let file = dir.join(app.filename());
-                    let _ = match saved {
-                        Some(bytes) => std::fs::write(file, bytes),
-                        None => std::fs::remove_file(file),
-                    };
-                }
+        .build(context)
+        .expect("error while building Hangar");
+    // Off screen on macOS: no Dock icon, and never the active app.
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("HANGAR_WINDOW_OFFSCREEN").is_some() {
+        app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+    }
+    app.run(|app, event| match event {
+        // Never shown: window-state just saved the hidden window's default size (its exit handler runs before this
+        // one) over the state it was waiting to restore; that state goes back.
+        tauri::RunEvent::Exit if STATE_PENDING.load(Ordering::SeqCst) => {
+            if let (Ok(dir), Some(saved)) = (app.path().app_config_dir(), SAVED_STATE.get()) {
+                let file = dir.join(app.filename());
+                let _ = match saved {
+                    Some(bytes) => std::fs::write(file, bytes),
+                    None => std::fs::remove_file(file),
+                };
             }
-            #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen { .. } => show_main(app),
-            _ => {}
-        });
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => show_main(app),
+        _ => {}
+    });
 }

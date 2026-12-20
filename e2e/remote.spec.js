@@ -1,5 +1,5 @@
 // The UI showing another machine's sessions: the relay and that machine are stood in for at the core's boundary
-// (/api/cloud*, see target.js), so this runs on either target; test/cloud.test.js covers the real path.
+// (/api/cloud*, see target.js), so this runs on either target; test/cloud/ covers the real path.
 const { test, expect } = require("@playwright/test");
 const { DARWIN, makeWorld, addSession, addLive, cleanup } = require("../test/helpers");
 const { launch } = require("./target");

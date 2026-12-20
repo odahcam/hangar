@@ -13,7 +13,7 @@ const LOG_KEEP: i64 = 500;
 const PATH_MAX: usize = 120;
 
 /// (method, action) a paired device may call; actions with an id take a session id, checked by the router.
-const ALLOWED: &[(&str, &str)] = &[
+pub(crate) const ALLOWED: &[(&str, &str)] = &[
     ("GET", "sessions"),
     ("GET", "accounts"),
     ("GET", "machine"),
@@ -31,6 +31,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("GET", "herdr-places"),
     ("POST", "herdr-window"),
 ];
+
+pub(crate) fn allowed(method: &str, action: &str) -> bool {
+    ALLOWED.contains(&(method, action))
+}
 
 impl Hangar {
     /// The API as a paired device sees it. `device` is the caller's device key, already authenticated by the
@@ -61,7 +65,7 @@ impl Hangar {
         }
         let action = path.strip_prefix("/api/").map(|p| p.split('/').next().unwrap_or(""));
         match action {
-            Some(a) if ALLOWED.contains(&(method, a)) => Ok(()),
+            Some(a) if allowed(method, a) => Ok(()),
             _ => Err(ApiError(403, "remote_forbidden".into())),
         }
     }

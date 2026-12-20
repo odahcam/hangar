@@ -147,6 +147,28 @@ test("the filter and the project picker narrow the list", async () => {
   await expect(page.locator("#list li .rank .num")).toHaveText(["3"]);
 });
 
+// The order as the core has it.
+const order = async () => (await srv.sessions()).sort((a, b) => a.priority - b.priority).map((x) => x.title);
+
+test("two moves in a row keep the last one, even when the first takes longer to be saved", async () => {
+  const saves = [];
+  await srv.intercept(page, async ({ path, body }) => {
+    if (path !== "/api/order") return null;
+    saves.push(body.ids);
+    if (saves.length === 1) await new Promise((r) => setTimeout(r, 1000));
+    return null;
+  });
+  await rowOf(page, "Checkout redesign").getByRole("button", { name: "↑" }).click();
+  await expect(titles(page)).toHaveText(["Checkout redesign", "Rate limiter", "Blog migration"]);
+  await rowOf(page, "Checkout redesign").getByRole("button", { name: "↓" }).click();
+  await expect(titles(page)).toHaveText(["Rate limiter", "Checkout redesign", "Blog migration"]);
+  await expect.poll(() => saves.length).toBe(2);
+  // Past the first one's wait, whichever went first.
+  await page.waitForTimeout(1500);
+  expect(await order()).toEqual(["Rate limiter", "Checkout redesign", "Blog migration"]);
+  await expect(titles(page)).toHaveText(["Rate limiter", "Checkout redesign", "Blog migration"]);
+});
+
 test("sorting by last message sent is remembered and leaves the order you set alone", async () => {
   appendTurns(s.web, [{ user: "one more thing" }]);
   await page.reload();
@@ -163,6 +185,8 @@ test("sorting by last message sent is remembered and leaves the order you set al
   await expect(page.locator("#list li").first().locator(".rank .num")).toHaveText("2");
   await page.locator("#sortDir").click();
   await expect(titles(page).last()).toHaveText("Checkout redesign");
+  // Saved before the page goes away.
+  await expect.poll(order).toEqual(["Rate limiter", "Checkout redesign", "Blog migration"]);
   await page.reload();
   await expect(page.locator("#sort")).toHaveValue("prompt");
   await expect(page.locator("#sortDir")).toHaveText(/Ascending/);

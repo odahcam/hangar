@@ -1048,8 +1048,11 @@ function transferControl(s) {
 // The order you set: prioritized pending sessions only, filters ignored. Untriaged ones stay out of it until placed,
 // so moving one session never prioritizes the others. Every move persists the whole order.
 const triaged = () => pendingOrder().filter((s) => s.priority != null).map((s) => s.id);
+// One save at a time: the core takes calls side by side, and of two moves in a row the first could be the last one kept.
+let orderSaved = Promise.resolve();
 function saveOrder(ids) {
-  mutate(() => ids.forEach((id, i) => { byId(id).priority = (i + 1) * 10; }), () => api("POST", "/api/order", { ids }));
+  mutate(() => ids.forEach((id, i) => { byId(id).priority = (i + 1) * 10; }),
+    () => orderSaved = orderSaved.catch(() => {}).then(() => api("POST", "/api/order", { ids })));
 }
 // Puts the session at 0-based place `at` (clamped), out of wherever it was.
 function placeAt(id, at) {
@@ -1262,6 +1265,9 @@ function loadApp() {
   }, () => {});
 }
 window.appSettingsChanged = loadApp;
+// Called by the desktop app once a command (hangar-cli) changed something: what is shown follows it, unless the person
+// is typing.
+window.commandRan = () => { loadApp(); if (!document.activeElement?.matches("textarea, input[type=text]")) load(); };
 function appSettings() {
   if (!appPrefs) return null;
   // Saved as they change; nothing else depends on them, so no reload of the list follows (it would redraw the panel

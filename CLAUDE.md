@@ -14,6 +14,16 @@ Every understanding and decision agreed in a session goes into `docs/decisions.m
 
 An architectural decision (how something is implemented or structured in this repository) also gets an ADR in `docs/adr/`, in the same PR, with its evidence: what went wrong or was dropped and why, and what worked. Its number is reserved first, as `docs/adr/README.md` says. How to work goes here or in a skill, not in an ADR. A proposal not decided yet is an issue.
 
+## Command line and skills
+
+A change to what Hangar does changes `hangar-cli` and the skills with it, in the same PR:
+
+- The commands are one table, `core/src/commands.rs`: parser, help and routing come from it. A route, body field or
+  menu item without a command (or an exception with its reason) fails in debug builds and in the tests. What exists
+  only in the page or the window goes in the table by hand.
+- A command that ends, removes or opens something up asks for `--yes` (`confirm` in the table).
+- Skills send the reader to `hangar-cli help` instead of listing commands.
+
 ## Public repository
 
 This repository is public: files, commits, issues, PRs, comments and releases never name the user's clients or their
