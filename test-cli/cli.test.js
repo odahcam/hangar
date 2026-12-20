@@ -82,7 +82,9 @@ describe("the command line by itself, with no app", () => {
       assert.equal(r.code, 2);
       assert.match(r.err, /stdin/);
     }
-    assert.equal((await a.flag(["--pair", "123456"])).code, 2);
+    const flag = await a.flag(["--pair", "123456"], { input: "654321\n" });
+    assert.equal(flag.code, 2);
+    assert.match(flag.err, /^usage: Hangar --offer/);
   });
 
   // The skills send the reader to the help instead of listing commands; one they do name has to exist.
@@ -144,6 +146,24 @@ fs.appendFileSync(file, '{"ack":true}\\n'); fs.appendFileSync(file, line.subarra
 setTimeout(() => { fs.appendFileSync(file, line.subarray(cut)); fs.appendFileSync(file, '{"err":"went wrong"}\\n{"exit":1}\\n'); }, 300);`);
     const r = await a.exec(cli, ["session", "list"]);
     assert.deepEqual([r.code, JSON.parse(r.out), r.err], [1, { a: "ação" }, "hangar: went wrong\n"]);
+  });
+
+  test("each answer is printed once, however long the next one takes", async () => {
+    standIn(`const say = (v) => fs.appendFileSync(file, JSON.stringify(v) + "\\n");
+say({ ack: true }); say({ out: 1 }); setTimeout(() => say({ out: 2 }), 400); setTimeout(() => say({ exit: 0 }), 800);`);
+    const r = await a.exec(cli, ["session", "list"]);
+    assert.deepEqual([r.code, r.out.trim().split(/\r?\n/)], [0, ["1", "2"]]);
+  });
+
+  test("a command waits for the one before only until the app has it", async () => {
+    standIn(`const { args } = JSON.parse(fs.readFileSync(file, "utf8")), say = (v) => fs.appendFileSync(file, JSON.stringify(v) + "\\n");
+say({ ack: true }); setTimeout(() => { say({ out: args[0] }); say({ exit: 0 }); }, args[0] === "session" ? 4000 : 0);`);
+    const order = [];
+    const slow = a.exec(cli, ["session", "list"]).then((r) => order.push(r.out.trim()));
+    await new Promise((r) => setTimeout(r, 1000));
+    await a.exec(cli, ["account", "list"]).then((r) => order.push(r.out.trim()));
+    await slow;
+    assert.deepEqual(order, ['"account"', '"session"']);
   });
 
   test("a link to hangar-cli, as one on the PATH, finds the app", async () => {

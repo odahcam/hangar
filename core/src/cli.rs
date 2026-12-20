@@ -33,8 +33,9 @@ const READY_WAIT: Duration = Duration::from_secs(30);
 const PAIR_WAIT: Duration = Duration::from_secs(60);
 /// How long an accepted code's device may take to be in the chain.
 const ADD_WAIT: Duration = Duration::from_secs(15);
-/// Restoring waits for hc to type into each terminal, up to its 60 s hold on a person's unfinished draft.
-const ANSWER_WAIT: Duration = Duration::from_secs(300);
+/// How long the app may take to answer, once it has the request: longer than any command's own wait. Restoring waits for
+/// hc to type into each terminal, up to its 60 s hold on a person's unfinished draft.
+const ANSWER_WAIT: Duration = Duration::from_secs(650);
 
 const FAILED: i32 = 1;
 const USAGE: i32 = 2;
@@ -243,7 +244,7 @@ fn follow(mut file: File, mut at: u64, as_flag: bool, mut turn: Option<File>) ->
             let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
             if v["ack"] == true {
                 drop(turn.take());
-                (since, limit) = (Instant::now(), OFFER_WAIT + ADD_WAIT + READY_WAIT + ANSWER_WAIT);
+                (since, limit) = (Instant::now(), ANSWER_WAIT);
             }
             if let Some(out) = v.get("out") {
                 if as_flag {
@@ -431,15 +432,16 @@ fn device(cloud: &Cloud, asked: &str) -> Result<String, String> {
 
 /// Waits for the link to be online with the chain seen.
 fn ready(cloud: &Cloud) -> Result<(), String> {
-    wait(READY_WAIT, || {
-        let s = cloud.status();
-        match s["link"]["state"].as_str() {
-            Some("signed_out") => Some(Err("signed_out".to_string())),
-            Some("online") if s["trust"]["state"] != "unknown" => Some(Ok(())),
-            _ => None,
-        }
-    })
-    .unwrap_or(Err("not_online".into()))
+    wait(READY_WAIT, || link(&cloud.status())).unwrap_or(Err("not_online".into()))
+}
+
+/// What GET /api/cloud says of the link: ready, never going to be, or None, still on its way.
+fn link(s: &Value) -> Option<Result<(), String>> {
+    match s["link"]["state"].as_str() {
+        Some("signed_out") => Some(Err("signed_out".to_string())),
+        Some("online") if s["trust"]["state"] != "unknown" => Some(Ok(())),
+        _ => None,
+    }
 }
 
 fn offer(cloud: &Cloud, out: &mut dyn FnMut(Value)) -> Result<(), String> {
@@ -513,9 +515,53 @@ mod tests {
         assert!(reply_file(&args(&["h", REPLY, missing.to_str().unwrap()])).is_none());
         let elsewhere = std::env::temp_dir().join("x").join(&name);
         assert!(reply_file(&args(&["h", REPLY, elsewhere.to_str().unwrap()])).is_none());
-        let other = std::env::temp_dir().join("notes.txt");
-        assert!(reply_file(&args(&["h", REPLY, other.to_str().unwrap()])).is_none());
         std::fs::remove_file(&ok).unwrap();
+        // Each of these is there, with one thing wrong: the name, the folder, not being a file.
+        let dir = std::env::temp_dir().join(format!("hangar-cli-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let there = |p: PathBuf| {
+            std::fs::write(&p, "").unwrap();
+            p
+        };
+        let tmp = std::env::temp_dir();
+        for p in [
+            there(tmp.join(format!("hangar-cli-test-{}.txt", std::process::id()))),
+            there(tmp.join(format!("{PREFIX}{}.jsonl", "zz".repeat(16)))),
+            there(tmp.join(format!("{PREFIX}abcd{}.jsonl", std::process::id()))),
+            there(dir.join(&name)),
+        ] {
+            assert!(reply_file(&args(&["h", REPLY, p.to_str().unwrap()])).is_none(), "{}", p.display());
+            std::fs::remove_file(&p).unwrap();
+        }
+        std::fs::remove_dir(&dir).unwrap();
+        let folder = tmp.join(format!("{PREFIX}{}.jsonl", "ac".repeat(16)));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(reply_file(&args(&["h", REPLY, folder.to_str().unwrap()])).is_none());
+        std::fs::remove_dir(&folder).unwrap();
+        #[cfg(unix)]
+        {
+            let (target, link) = (there(tmp.join(format!("hangar-cli-test-{}.target", std::process::id()))), tmp.join(format!("{PREFIX}{}.jsonl", "ad".repeat(16))));
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(reply_file(&args(&["h", REPLY, link.to_str().unwrap()])).is_none(), "a link leads elsewhere");
+            std::fs::remove_file(&link).unwrap();
+            std::fs::remove_file(&target).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_command_outwaits_the_app() {
+        assert!(ANSWER_WAIT > READY_WAIT + OFFER_WAIT + ADD_WAIT);
+        assert!(ANSWER_WAIT > READY_WAIT + PAIR_WAIT);
+    }
+
+    #[test]
+    fn the_link_is_ready_once_online_with_the_chain_seen() {
+        let s = |link: &str, trust: &str| super::link(&json!({ "link": { "state": link }, "trust": { "state": trust } }));
+        assert_eq!(s("online", "member"), Some(Ok(())));
+        assert_eq!(s("online", "not_paired"), Some(Ok(())));
+        assert_eq!(s("online", "unknown"), None);
+        assert_eq!(s("connecting", "member"), None);
+        assert_eq!(s("signed_out", "unknown"), Some(Err("signed_out".into())));
     }
 
     // The code comes from the reply file, never from the arguments.
