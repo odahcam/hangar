@@ -12,7 +12,7 @@ Every feature and behavior gets exhaustive e2e specs.
 
 Every understanding and decision agreed in a session goes into `docs/decisions.md` when it's made, and is read before changing what it covers.
 
-An architectural decision (how something is implemented or structured in this repository) also gets an ADR in `docs/adr/`, in the same PR, with its evidence: what went wrong or was dropped and why, and what worked. How to work goes here or in a skill, not in an ADR. A proposal not decided yet is an issue.
+An architectural decision (how something is implemented or structured in this repository) also gets an ADR in `docs/adr/`, in the same PR, with its evidence: what went wrong or was dropped and why, and what worked. Its number is reserved first, as `docs/adr/README.md` says. How to work goes here or in a skill, not in an ADR. A proposal not decided yet is an issue.
 
 ## Public repository
 
