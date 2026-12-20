@@ -24,6 +24,11 @@ Came in with PR #33. The rules agreed are in `docs/decisions.md`, "Command line 
   command's output and held it open; the CI step ran into its 15 minute limit. The app no longer inherits it.
 - **The app opened its core before knowing it was the only instance.** Every command is a second launch, and would have
   read every transcript first. The core now opens after that check.
+- **Specs that passed without proving much.** Mutation (each command, option, confirmation and `--machine` made to do
+  nothing, then the code of `cli.rs` and the app's side of it) let through, among others, an answer printed twice and
+  commands waiting for each other to the end. Each gap got a spec or a unit test.
+- **Mutating the app's `main()`.** It is what isolates a test instance: without it, one wrote a real login item on the
+  machine running the suite. Those mutants are left out.
 
 ## What went right, and why
 
