@@ -8,13 +8,12 @@ const path = require("node:path");
 
 const ROOT = path.join(__dirname, "..");
 const SCRIPT = path.join(ROOT, "scripts", "disclosure-check.js");
-const HOOK = path.join(ROOT, ".githooks", "pre-push");
 
 function repo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "disclosure-"));
   const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
   git("init", "-q", "-b", "main");
-  git("config", "user.email", "test@example.com");
+  git("config", "user.email", "tester");
   git("config", "user.name", "Test");
   git("config", "core.hooksPath", "/dev/null");
   // A commit of `files` ({ name: text }) with `message`; its id.
@@ -94,30 +93,72 @@ test("branch names and a PR's text are checked; the check's own files aren't", (
   } finally { r.done(); }
 });
 
-// The hook against a real push: to a bare repository standing for GitHub.
-test("the pre-push hook stops a push with an analysis and lets a clean one through", { skip: process.platform === "win32" && "the hook runs under Git for Windows' sh, exercised on macOS" }, () => {
+test("a merge's own message is checked, not the changes it brings", () => {
+  const r = repo();
+  try {
+    r.git("checkout", "-q", "-b", "side");
+    r.commit({ "docs/a.md": "A weakness.\n" }, "Side\n\nSecurity-disclosure: fixed");
+    r.git("checkout", "-q", "main");
+    r.commit({ "b.md": "B\n" }, "B");
+    r.git("merge", "-q", "--no-ff", "side", "-m", "Merge side");
+    assert.equal(check(r.dir, r.git("rev-parse", "HEAD")).status, 0, "the trailer's commit passed, the merge brings it");
+    r.git("reset", "-q", "--hard", "HEAD~1");
+    r.git("merge", "-q", "--no-ff", "side", "-m", "Merge the red team's notes");
+    assert.equal(check(r.dir, r.git("rev-parse", "HEAD")).status, 1);
+  } finally { r.done(); }
+});
+
+// The hook against real pushes, to a bare repository standing for GitHub. Installed as `npm install` does, in the
+// repository's own hooks folder: it holds in every worktree, whatever branch is checked out, and a checkout can't
+// change it.
+const hookTest = { skip: process.platform === "win32" && "the hook runs under Git for Windows' sh, exercised on macOS" };
+const { install } = require("../scripts/install-hooks");
+
+test("the installed pre-push hook stops a push with an analysis and lets a clean one through, in any worktree", hookTest, () => {
   const r = repo();
   const remote = fs.mkdtempSync(path.join(os.tmpdir(), "disclosure-remote-"));
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), "disclosure-tree-"));
   try {
     execFileSync("git", ["init", "-q", "--bare", remote]);
-    fs.mkdirSync(path.join(r.dir, ".githooks"));
-    fs.copyFileSync(HOOK, path.join(r.dir, ".githooks", "pre-push"));
-    fs.chmodSync(path.join(r.dir, ".githooks", "pre-push"), 0o755);
-    r.commit({ "scripts/disclosure-check.js": fs.readFileSync(SCRIPT, "utf8") }, "The check");
-    r.git("config", "core.hooksPath", ".githooks");
+    r.git("config", "--unset", "core.hooksPath");
+    assert.match(install(r.dir), /installed in/);
     r.git("remote", "add", "origin", remote);
-    const push = (ref) => spawnSync("git", ["push", "-q", "origin", ref], { cwd: r.dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
-    assert.equal(push("main").status, 0);
+    const push = (cwd, ref) => spawnSync("git", ["push", "-q", "origin", ref], { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
+    assert.equal(push(r.dir, "main").status, 0);
     r.commit({ "src/a.js": "// Still exploitable from a draft.\n" }, "Restore");
-    let out = push("main");
+    let out = push(r.dir, "main");
     assert.notEqual(out.status, 0);
     assert.match(out.stderr, /disclosure check/);
-    assert.equal(execFileSync("git", ["--git-dir", remote, "log", "--format=%s", "-1", "main"], { encoding: "utf8" }).trim(), "The check");
+    assert.equal(execFileSync("git", ["--git-dir", remote, "log", "--format=%s", "-1", "main"], { encoding: "utf8" }).trim(), "First");
     r.git("reset", "-q", "--hard", "HEAD~1");
     r.commit({ "src/a.js": "// Checks what the line reached.\n" }, "Restore");
-    assert.equal(push("main").status, 0);
+    assert.equal(push(r.dir, "main").status, 0);
     r.git("checkout", "-q", "-b", "fix/red-team-notes");
-    out = push("fix/red-team-notes");
-    assert.notEqual(out.status, 0, "the branch's name");
-  } finally { r.done(); fs.rmSync(remote, { recursive: true, force: true }); }
+    assert.notEqual(push(r.dir, "fix/red-team-notes").status, 0, "the branch's name");
+    // A worktree of a branch with nothing of the check in it, and with a hooks folder of its own: the hook still runs.
+    r.git("checkout", "-q", "main");
+    fs.rmSync(tree, { recursive: true });
+    r.git("worktree", "add", "-q", "-b", "other", tree, "main");
+    fs.mkdirSync(path.join(tree, ".githooks"));
+    fs.writeFileSync(path.join(tree, ".githooks", "pre-push"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    execFileSync("git", ["-C", tree, "commit", "-q", "--allow-empty", "-m", "A password prompt gets the line"], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
+    out = push(tree, "other");
+    assert.notEqual(out.status, 0, "pushed from the worktree");
+    assert.match(out.stderr, /message:1: A password prompt gets the line/);
+  } finally { r.done(); fs.rmSync(remote, { recursive: true, force: true }); fs.rmSync(tree, { recursive: true, force: true }); }
+});
+
+test("another pre-push hook is left alone, and an earlier core.hooksPath on .githooks is taken away", hookTest, () => {
+  const r = repo();
+  try {
+    r.git("config", "core.hooksPath", ".githooks");
+    const theirs = path.join(r.dir, ".git", "hooks", "pre-push");
+    fs.writeFileSync(theirs, "#!/bin/sh\n# someone's own\n", { mode: 0o755 });
+    assert.match(install(r.dir), /another pre-push hook/);
+    assert.equal(fs.readFileSync(theirs, "utf8"), "#!/bin/sh\n# someone's own\n");
+    assert.equal(spawnSync("git", ["config", "--get", "core.hooksPath"], { cwd: r.dir }).status, 1, "core.hooksPath unset");
+    fs.rmSync(theirs);
+    assert.match(install(r.dir), /installed in/);
+    assert.match(install(r.dir), /installed in/, "installing again replaces its own hook");
+  } finally { r.done(); }
 });

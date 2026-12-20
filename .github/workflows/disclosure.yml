@@ -1,5 +1,6 @@
 # The disclosure check (scripts/disclosure-check.js) on what a push or a PR brings: commits, branch name, and a PR's
-# title and body, checked again when they are edited. The same check runs before every push (.githooks/pre-push).
+# title and body, checked again when they are edited. It runs after the push, so it backs up the pre-push hook
+# (scripts/pre-push, installed by npm install), which is what keeps a commit from going out.
 name: Disclosure check
 on:
   push:
@@ -30,9 +31,10 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pr.txt"
-          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
-            commits=$(git rev-list --no-merges -1 "$HEAD_SHA")
+          # A new branch, or a force-push whose old tip this clone doesn't have: everything main doesn't have.
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            commits=$(git rev-list "$BASE..$HEAD_SHA")
           else
-            commits=$(git rev-list --no-merges "$BASE..$HEAD_SHA")
+            commits=$(git rev-list "$HEAD_SHA" --not origin/main)
           fi
           node scripts/disclosure-check.js --ref "$REF" --text "$RUNNER_TEMP/pr.txt" $commits

@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "prepare": "node -e \"try { require('child_process').execFileSync('git', ['config', 'core.hooksPath', '.githooks']) } catch {}\"",
+    "prepare": "node scripts/install-hooks.js",
     "start": "cargo run -q -p hangar-core --bin hangar-server",
     "app": "tauri dev",
     "build": "tauri build",
