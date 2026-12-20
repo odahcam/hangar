@@ -170,8 +170,7 @@ test("a line that went to another program is reported as not restored", async ()
   assert.equal(sends().length, 1);
 });
 
-// Another claude (or a node REPL) the person had opened takes the line as its input: by name alone it would pass for
-// the session coming back. Only a program carrying the session's id counts.
+// Only claude resuming the session counts, not any program named claude.
 test("a line that went to another claude is reported as not restored; the session's own claude counts", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
   setTerms([]);
