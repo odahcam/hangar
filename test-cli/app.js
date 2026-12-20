@@ -1,6 +1,6 @@
 // The real desktop app and the real hangar-cli over a throwaway world, for the specs here. Each world is a single
 // instance of its own (HANGAR_INSTANCE): its commands reach its app, never the installed one nor another spec's.
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync, spawn, spawnSync } = require("node:child_process");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -14,8 +14,11 @@ const DIR = process.env.HANGAR_APP_DIR || path.join(ROOT, "target/debug");
 const CLI = path.join(DIR, "hangar-cli" + EXE);
 const APP = [path.join(DIR, "Hangar" + EXE), path.join(DIR, "hangar" + EXE)].find((p) => fs.existsSync(p));
 
+// The test runner ends a file that takes too long with a signal, which by itself skips what runs on exit.
+process.once("SIGTERM", () => process.exit(1));
+
 function makeApp() {
-  const w = makeWorld();
+  const w = makeWorld(), running = new Set();
   const tmp = path.join(w.root, "tmp"), hc = path.join(w.root, "hc.json");
   fs.mkdirSync(tmp);
   fs.writeFileSync(hc, "[]");
@@ -48,6 +51,8 @@ function makeApp() {
   // A program run to its end: { code, out, err }; `input` goes to its stdin, `onOut` sees what it prints so far.
   const exec = (exe, args, { input = "", onOut } = {}) => new Promise((resolve, reject) => {
     const p = spawn(exe, args, { env: env(), stdio: ["pipe", "pipe", "pipe"] });
+    running.add(p);
+    p.on("close", () => running.delete(p));
     let out = "", err = "";
     p.stdout.setEncoding("utf8").on("data", (d) => { out += d; onOut?.(out); });
     p.stderr.setEncoding("utf8").on("data", (d) => { err += d; });
@@ -85,6 +90,12 @@ function makeApp() {
       cleanup(w);
     },
   };
+  // Whatever became of the spec (a timeout, a quit that didn't), none of the world's apps outlives it. One a command
+  // started isn't our child: its arguments name the world.
+  process.on("exit", () => {
+    for (const p of [a.proc, ...running]) p?.kill("SIGKILL");
+    if (!WIN32) spawnSync("pkill", ["-9", "-f", `--reply .*${path.basename(w.root)}/`]);
+  });
   return a;
 }
 
