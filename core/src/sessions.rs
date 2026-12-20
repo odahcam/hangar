@@ -236,13 +236,6 @@ impl Hangar {
         if live.is_some() && !(caps.focus && caps.tabs) {
             return Err(ApiError(409, "already_open".into()));
         }
-        // A herdr terminal that lost this session to a restart gets it back in place, in its own pane, unless another
-        // opener was asked for.
-        if live.is_none() && opener.is_none() {
-            if let Some(r) = self.herdr_resume(id) {
-                return r;
-            }
-        }
         let (cwd, argv) = self.resume_line(id)?;
         self.open_with(opener, id, &cwd, &argv, place.as_ref())?;
         Ok(json!({ "opened": true }))

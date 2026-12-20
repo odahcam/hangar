@@ -362,11 +362,7 @@ fn main() {
                 if let Err(e) = hangar.start_cloud() {
                     eprintln!("cloud: {e}");
                 }
-                // Only the one instance types into herdr's terminals. Started by the login item, the computer has just
-                // started: its recovered terminals are restored on their own for a while (herdr.rs).
-                if from_login {
-                    hangar.restore_after_login();
-                }
+                // Only the one instance notes herdr's terminals.
                 hangar.spawn_herdr();
                 // Started by a pairing command when the app wasn't running.
                 hangar_core::cli::serve(&hangar, &std::env::args().collect::<Vec<_>>());

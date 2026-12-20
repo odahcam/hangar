@@ -130,13 +130,6 @@ details p { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 .herdr-place .place { font-size: 13px; cursor: pointer; }
 .herdr-place .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .panel .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-/* Information to act on, not a warning: the warning box's shape, in the project's primary color. */
-.info-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; padding: 8px 8px 8px 12px;
-  background: var(--accent-soft); color: var(--fg); border: 1px solid var(--accent); border-radius: 8px; font-size: 13px; }
-.info-card[aria-busy=true] .msg::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; vertical-align: -1px;
-  border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin 0.9s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .info-card[aria-busy=true] .msg::before { animation: none; } }
 .warn-box { background: var(--attention-soft); color: var(--attention); border-radius: 6px; padding: 8px 10px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 textarea { width: 100%; box-sizing: border-box; font: 13px var(--sans); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; min-height: 32px; }
 .status { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -270,9 +263,6 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
   </nav>
   <div id="insights" hidden></div>
   <div id="settings" hidden></div>
-  <!-- herdr terminals a restart left without their Claude session: what happens to them, restored by Hangar on its own
-       or with the button (docs/decisions.md). -->
-  <div class="info-card" id="restoreCard" role="status" hidden><span class="msg"></span><button class="btn primary" id="restoreHerdr"></button></div>
   <div class="toolbar" id="toolbar">
     <input type="search" id="q" data-i18n-placeholder="filterPlaceholder" data-i18n-label="filter">
     <select id="acct" data-i18n-label="account" hidden></select>
@@ -342,7 +332,6 @@ function loadHerdr() {
   return api("GET", "/api/herdr").then((h) => {
     if (from !== machine) return;
     herdr = h;
-    renderRestore();
     if (view === "settings" && !document.activeElement?.matches("#herdrPath")) render();
   }, () => {});
 }
@@ -427,21 +416,6 @@ function closeMenus(rerender = true) {
   if (rerender && renderPending) { renderPending = false; render(); }
 }
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu, .more, .picker")) closeMenus(); });
-// The card says what happens to them, as it happens: Hangar restoring them on its own (the button would be a second
-// way to the same thing, so it isn't offered, and the card checks again until they're back), or the button to restore
-// them, busy while it does.
-let restorePoll, restoringNow = false;
-function renderRestore() {
-  const card = $("#restoreCard"), b = $("#restoreHerdr"), lost = herdr?.restorable?.length || 0;
-  card.hidden = !lost || view === "insights" || view === "settings";
-  const auto = !!herdr?.restoring && !restoringNow;
-  card.setAttribute("aria-busy", String(auto || restoringNow));
-  $("#restoreCard .msg").textContent = !lost ? "" : t(auto || restoringNow ? "restoringLost" : "restoreLost", { n: lost });
-  b.hidden = auto;
-  b.textContent = restoringNow ? t("restoring") : t("restoreHerdr", { n: lost });
-  clearTimeout(restorePoll);
-  if (lost && auto) restorePoll = setTimeout(loadHerdr, 3000);
-}
 /** Whether the sessions of the machine shown have come, since start or the last switch: until then the list says
  * they're on their way. */
 let loaded = false;
@@ -451,7 +425,7 @@ let loadError = null;
 try { machine = localStorage.getItem("machine") || ""; } catch {}
 // The other machines' names are remembered, so a list that comes (or fails) before they answer still names its machine.
 try { machineNames = JSON.parse(localStorage.getItem("machineNames")) || {}; } catch {}
-const REMOTE_OK = /^(GET \/api\/(sessions|accounts|machine|openers|herdr)$|GET \/api\/herdr-places\/|PATCH \/api\/session\/|POST \/api\/(order$|restore-herdr$|herdr-window$|resume\/|close\/|dismiss-suggestion\/))/;
+const REMOTE_OK = /^(GET \/api\/(sessions|accounts|machine|openers|herdr)$|GET \/api\/herdr-places\/|PATCH \/api\/session\/|POST \/api\/(order$|herdr-window$|resume\/|close\/|dismiss-suggestion\/))/;
 // With another machine shown, anything outside that list is refused here rather than run on this machine: the
 // screen shows the other machine, and the same ~/.claude path exists on both.
 async function api(method, path, body) {
@@ -603,7 +577,6 @@ function render() {
   $("#insights").hidden = !ins; $("#settings").hidden = !set; $("#toolbar").hidden = ins || set; $("#split").hidden = ins || set;
   // Another machine shows its sessions only: insights, tiles and done detection are this machine's.
   $("#tabs").hidden = set; $("#tiles").hidden = set || !!machine; $("#checkNow").hidden = view !== "pending" || !!machine;
-  renderRestore();
   $("#tabs [data-v=insights]").hidden = !!machine;
   $("#remoteBanner").hidden = !machine || set;
   $("#loadError").hidden = !(loadError && loaded) || ins || set;
@@ -717,12 +690,10 @@ function resumeBtnOf(s) {
   const name = machine && machineName(machine);
   const open = (opener, place) => settle(s, name ? t("openingOn", { name }) : t("opening"),
     () => api("POST", `/api/resume/${s.id}`, opener || place !== undefined ? { opener: opener || null, herdr: place } : undefined), true, name ? t("openedOn", { name }) : undefined);
-  // In herdr the person says where, every time (docs/decisions.md); not for a session going back into the herdr
-  // terminal that lost it, which Resume with the default restores in place.
+  // In herdr the person says where, every time (docs/decisions.md).
   const resume = async (opener) => {
     const inHerdr = !s.live && openerOf(opener || openers?.default)?.app === "herdr";
-    const inPlace = !opener && herdr?.restorable?.some((r) => r.session === s.id);
-    if (!inHerdr || inPlace) return open(opener);
+    if (!inHerdr) return open(opener);
     const place = await herdrPlace(s);
     if (place !== undefined) open(opener, place);
   };
@@ -1322,7 +1293,7 @@ function languageSettings() {
   return panel(t("language"), "", [el("label", { class: "transfer" }, [t("language") + " ", sel])]);
 }
 
-// herdr: the integration on or off, restoring on its own or only when asked, and the hc to call.
+// herdr: the integration on or off, and the hc to call.
 function herdrSettings() {
   const { herdr } = here();
   if (!herdr) return null;
@@ -1331,18 +1302,11 @@ function herdrSettings() {
   const on = el("input", { type: "checkbox", id: "herdrOn" });
   on.checked = herdr.enabled;
   on.onchange = () => save({ enabled: on.checked }, on);
-  const auto = el("select", { id: "herdrAuto", "aria-label": t("herdrAfter") }, [el("option", { value: "1", text: t("herdrAuto") }), el("option", { value: "0", text: t("herdrManual") })]);
-  auto.value = herdr.auto ? "1" : "0";
-  auto.disabled = !herdr.enabled;
-  auto.onchange = () => save({ auto: auto.value === "1" }, auto);
   const path = el("input", { type: "text", id: "herdrPath", placeholder: t("herdrPathAuto"), "aria-label": t("herdrPath") });
   path.value = herdr.hcPath;
   path.onchange = () => save({ hcPath: path.value }, path);
   return panel(t("pHerdr"), t("pHerdrSub"), [
     el("label", { class: "btn" }, [on, " " + t("herdrOn")]),
-    el("label", { class: "transfer" }, [t("herdrAfter") + " ", auto]),
-    // Started by the login item, the computer has just started and nobody is typing yet: restored either way (herdr.rs).
-    el("div", { id: "herdrLogin", class: "meta", text: t("herdrLogin") }),
     el("label", { class: "transfer" }, [t("herdrPath") + " ", path]),
     herdr.enabled ? el("div", { id: "herdrHc", class: herdr.available ? "meta" : "meta warn",
       text: t(herdr.available ? "herdrFound" : "herdrMissing", { path: herdr.hc || "hc" }) }) : null,
@@ -1585,7 +1549,6 @@ function switchMachine(next) {
   // The machine shown's openers and herdr terminals: none until it answers.
   openers = herdr = own = null;
   if (view === "settings") loadOwn();
-  renderRestore();
   loaded = false;
   loadError = null;
   if (machine && view === "insights") return showView("pending"), load();
@@ -1614,19 +1577,6 @@ $("#sortDir").onclick = () => { sortRev = !sortRev; saveSort(); };
 $("#liveOnly").onchange = render;
 $("#suggestedOnly").onchange = render;
 $("#checkNow").onclick = (e) => checkNow(e.currentTarget);
-$("#restoreHerdr").onclick = async (e) => {
-  const b = e.currentTarget;
-  if (b.disabled) return;
-  restoringNow = true;
-  renderRestore();
-  await act(async () => {
-    const r = await api("POST", "/api/restore-herdr");
-    if (r.failed?.length) throw new Error(t("restoreFailed", { n: r.failed.length, msg: r.failed[0].error }));
-  }, t("restoredHerdr"), b);
-  restoringNow = false;
-  await loadHerdr();
-  render();
-};
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !document.activeElement?.matches("textarea")) load(); });
 $("#loadError button").onclick = (e) => retry(e.currentTarget);
 // The list says its sessions are on their way before the first answer (Insights renders once the load is in).
