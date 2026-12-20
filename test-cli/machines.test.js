@@ -111,7 +111,8 @@ test("machines pair from the command line, and one drives another", { skip, time
   // The connection it had goes on until it ends; started over, it has none.
   await b.ok("app", "quit");
   await b.exited;
-  await b.launch();
+  // The next command starts it, and stop() quits it by command.
+  [b.proc, b.up] = [null, true];
   await until(b, (l) => l.link.state === "signed_out", "b to be signed out");
   const out = await b.cli(["session", "list", "--machine", me.device]);
   assert.deepEqual([out.code, out.err], [1, "hangar: signed_out\n"]);
