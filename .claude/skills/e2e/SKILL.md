@@ -14,6 +14,17 @@ The desktop app is what's used. Specs are the same for both targets; the Playwri
 No skip by target, only by OS feature (e.g. Terminal.app tabs). Commands: `npm run test:e2e` (web),
 `npm run test:desktop` (Windows); CI runs both.
 
+## The command line's (test-cli/)
+
+`npm run test:cli` runs the real `hangar-cli` against the real app, on both systems. `makeApp()` (`test-cli/app.js`)
+gives each spec a single instance of its own, never the installed app.
+
+- A command sent before the app is up starts another one: wait for `launch()`. To start an app over on the same data,
+  let the next command start it (`up = true`) instead of calling `launch()` again.
+- After a run, no `target/debug/Hangar` may be left: one that is means a spec started two.
+- Don't run it beside `test/cloud.test.js`: their relays can pick the same port ("Address already in use").
+- With the Mac's screen locked no window gets minimized; the spec skips that part.
+
 ## Writing one
 
 - Set up the world (`test/helpers.js`), then `srv = await launch(w)` (`e2e/target.js`) and `page = await srv.open(page)`.
