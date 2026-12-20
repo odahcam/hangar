@@ -339,8 +339,7 @@ impl Hangar {
     /// runs in that terminal for a second, as claude running --resume with its id: in front, or under the terminal's
     /// process (on Windows hc reports the shell in front even while claude runs), or noted as running there. The resume helper,
     /// which takes the id too, is waited past: it can start and claude still fail. An error names the program that got
-    /// the line instead, or says the session didn't start. A program's name won't do: a claude or a node REPL the
-    /// person had just opened would take the line as its input.
+    /// the line instead, or says the session didn't start.
     fn landed(&self, bin: &str, addr: &str, shell: u32, id: &str) -> Result<(), String> {
         let resumes = |args: &[String]| args.windows(2).any(|w| w[0] == "--resume" && w[1] == id);
         let end = std::time::Instant::now() + Duration::from_secs(10);
