@@ -8,6 +8,12 @@ description: Install or update the released Hangar on a machine — macOS, or Wi
 Which machines, and the remote shell that reaches them: the user's own skill for their machines, if any (not in this
 repo).
 
+## Before installing: is the user at that machine?
+
+Ask the user whether they are present at the machine, and install only after their yes, for each machine. A new version
+may bring up a security prompt of the system that only they can answer there, and access to the machine through Hangar
+is lost until they do. If they aren't there, don't install: say what is waiting for them.
+
 ## macOS
 
 `curl -fsSL https://hangar.odahcam.com/install.sh | sh` checks the pinned SHA-256, quits the running app, replaces
