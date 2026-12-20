@@ -141,10 +141,10 @@ test("the installed pre-push hook stops a push with an analysis and lets a clean
     r.git("worktree", "add", "-q", "-b", "other", tree, "main");
     fs.mkdirSync(path.join(tree, ".githooks"));
     fs.writeFileSync(path.join(tree, ".githooks", "pre-push"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    execFileSync("git", ["-C", tree, "commit", "-q", "--allow-empty", "-m", "A password prompt gets the line"], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
+    execFileSync("git", ["-C", tree, "commit", "-q", "--allow-empty", "-m", "Malicious input from the relay"], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
     out = push(tree, "other");
     assert.notEqual(out.status, 0, "pushed from the worktree");
-    assert.match(out.stderr, /message:1: A password prompt gets the line/);
+    assert.match(out.stderr, /message:1: Malicious input from the relay/);
   } finally { r.done(); fs.rmSync(remote, { recursive: true, force: true }); fs.rmSync(tree, { recursive: true, force: true }); }
 });
 

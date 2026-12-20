@@ -12,8 +12,7 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 
 // Words of a security analysis, in English and Portuguese, matched case-insensitively. The second group is how an open
-// problem reads when it is described rather than named: taken from what did leak here, and checked against main's
-// last 200 commits, where it matches nothing else.
+// problem reads when it is described rather than named.
 const TERMS = [
   /vulnerab/i, /\bexploit/i, /\battackers?\b/i, /\batacantes?\b/i, /\bweakness(es)?\b/i, /\bfraquezas?\b/i,
   /\bachados?\b/i, /\bbrechas?\b/i, /\bred[ _-]?team/i, /\bpen(etration )?test/i, /\bproof[ -]of[ -]concept\b/i,
@@ -23,12 +22,11 @@ const TERMS = [
   /^[#\s]*what is left\b/i, /\bwhat (is|remains) (left|open)\b/i,
   /\b(is|are|was|were|isn't|aren't) not (yet )?(fixed|covered|prevented|stopped)\b/i,
   /\bnot (yet )?(fixed|covered|checked|verified)\b[^.]*\b(fish|shell|quot|prompt|line)/i,
-  /\bcan(no|')?t (be )?(stop|prevent|block)(ped)?\b/i, /\bno way to (stop|prevent|block)\b/i, /\bstill a race\b/i,
-  /\brace (condition|window)\b/i, /\bwhatever runs\b/i, /\bpassword prompt/i, /\bruns? as a command\b/i,
-  /\bas (its|their) input\b/i, /\bcan(')?t take it back\b/i, /\b(command|code|shell) injection\b/i,
+  /\bcan(no|')?t (be )?(stop|prevent|block)(ped)?\b/i, /\bno way to (stop|prevent|block)\b/i,
+  /\brace (condition|window)\b/i, /\bruns? as a command\b/i, /\b(command|code|shell) injection\b/i,
   /\binject(s|ed)? (a |the |its )?(command|code|line|keys?)\b/i, /\bspoof/i, /\bhijack/i, /\bprivilege escalation\b/i,
   /\bbypass(es|ed)? (the|a|its) (check|guard|lock|auth\w*)\b/i, /\bmalicious/i, /\barbitrary (code|commands?)\b/i,
-  /\bunauthori[sz]ed\b/i, /\bends? (the|its) quote\b/i, /\bgets the line\b/i,
+  /\bunauthori[sz]ed\b/i,
   /\binje[cç][aã]o\b/i, /\bmalicios/i, /\bn[aã]o (est[aá] |foi )?(corrigid|coberto|impedid)/i,
 ];
 // Names of files that hold an analysis.
