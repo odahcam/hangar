@@ -540,6 +540,12 @@ fn main() {
             // (on Windows, its own WebView2 browser process and DevTools port).
             if let Some(dir) = std::env::var_os("HANGAR_WEBVIEW_DATA") {
                 builder = builder.data_directory(dir.into());
+                // macOS has no such folder: every instance would share one storage (with the installed app's, for a
+                // packaged build), where only the first one's writes last. In memory, each has its own.
+                #[cfg(target_os = "macos")]
+                {
+                    builder = builder.incognito(true);
+                }
             }
             // ...and must not flood the desktop: off screen, unfocused, out of the taskbar. Still "visible", so the
             // webview isn't throttled the way a hidden window would be.
