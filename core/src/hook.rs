@@ -63,6 +63,18 @@ fn command(flag: &str, hc: Option<&str>) -> ApiResult<String> {
     Ok(c)
 }
 
+/// Whether the account's hooks are already what `set(dir, true, hc)` writes: each of Hangar's events has exactly this
+/// install's command.
+pub(crate) fn current(dir: &Path, hc: Option<&str>) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join("settings.json")) else { return false };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
+    let (Ok(start), Ok(end)) = (command(FLAG, hc), command(END, None)) else { return false };
+    [("SessionStart", FLAG, start), ("SessionEnd", END, end)].iter().all(|(event, flag, want)| {
+        let ours: Vec<&str> = v["hooks"][*event].as_array().into_iter().flatten().flat_map(commands).filter(|c| ours_for(c, flag)).collect();
+        ours == [want.as_str()]
+    })
+}
+
 /// Adds or removes Hangar's hooks (any earlier ones of Hangar's go either way), hc being the path set in Settings.
 pub(crate) fn set(dir: &Path, on: bool, hc: Option<&str>) -> ApiResult<()> {
     let entries = [("SessionStart", FLAG, on.then(|| command(FLAG, hc)).transpose()?), ("SessionEnd", END, on.then(|| command(END, None)).transpose()?)];

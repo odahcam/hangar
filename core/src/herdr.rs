@@ -223,14 +223,15 @@ impl Hangar {
     }
 
     /// The hooks installed in each account, written again as this Hangar writes them: an earlier install's had
-    /// SessionStart alone, or another path to the helper.
+    /// SessionStart alone, or another path to the helper. An account whose hooks are already these is left alone:
+    /// Claude Code writes the same settings.json.
     fn refresh_hooks(&self) {
         if !self.herdr_on() {
             return;
         }
         let hc = self.herdr_hc_path();
         let accounts = self.accounts_in(&self.db()).unwrap_or_default();
-        for a in accounts.into_iter().filter(|a| crate::hook::installed(&a.dir)) {
+        for a in accounts.into_iter().filter(|a| crate::hook::installed(&a.dir) && !crate::hook::current(&a.dir, hc.as_deref())) {
             if let Err(crate::ApiError(_, e)) = crate::hook::set(&a.dir, true, hc.as_deref()) {
                 eprintln!("hooks: {}: {e}", a.dir.display());
             }

@@ -112,6 +112,20 @@ test("hooks installed before SessionEnd existed get it when Hangar starts", asyn
   assert.equal(settings().model, "opus");
 });
 
+// Claude Code writes the same settings.json: hooks that are already this install's aren't written again.
+test("hooks already current are left as they are when Hangar starts", async () => {
+  srv = await start();
+  await setHook(true);
+  await srv.stop(); srv = null;
+  const before = fs.statSync(settingsFile()).mtimeMs;
+  const text = fs.readFileSync(settingsFile(), "utf8");
+  await new Promise((r) => setTimeout(r, 50));
+  srv = await start();
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(fs.readFileSync(settingsFile(), "utf8"), text);
+  assert.equal(fs.statSync(settingsFile()).mtimeMs, before, "not written again");
+});
+
 test("an account without the hooks gets none when Hangar starts", async () => {
   fs.writeFileSync(settingsFile(), JSON.stringify({ model: "opus" }));
   srv = await start();
