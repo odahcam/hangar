@@ -17,6 +17,15 @@ Every understanding and decision agreed in a session goes into `docs/decisions.m
 This repository is public: files, commits, issues, PRs, comments and releases never name the user's clients or their
 security rules, nor the user's machines, accounts and paths. Say "a corporate Windows machine", "another machine".
 
+A security analysis (a security problem not fixed yet, how it is reached, what is left to fix) never goes into this
+repository: not in a file, ADR, commit message, branch name, issue, PR or code comment. It goes in a private draft
+security advisory on GitHub (Security > Advisories > New draft advisory), seen only by the maintainers. The problem is
+fixed first; only then can anything public say what it was.
+
+The disclosure check (`scripts/disclosure-check.js`) enforces it: before every push (`.githooks/pre-push`, set up by
+`npm install`) and in CI (`.github/workflows/disclosure.yml`, also on a PR's title and body). The trailer
+`Security-disclosure: fixed` passes a commit, and only with the user's ok for that commit.
+
 ## Merge
 
 A PR is merged only with the user's explicit ok for that PR, after they tested it. A reference to items of a list ("1

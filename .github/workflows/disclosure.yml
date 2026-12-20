@@ -1,0 +1,38 @@
+# The disclosure check (scripts/disclosure-check.js) on what a push or a PR brings: commits, branch name, and a PR's
+# title and body, checked again when they are edited. The same check runs before every push (.githooks/pre-push).
+name: Disclosure check
+on:
+  push:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  disclosure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      # Event fields go through the environment, never into the script's text.
+      - name: Check
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          REF: ${{ github.head_ref || github.ref_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pr.txt"
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            commits=$(git rev-list --no-merges -1 "$HEAD_SHA")
+          else
+            commits=$(git rev-list --no-merges "$BASE..$HEAD_SHA")
+          fi
+          node scripts/disclosure-check.js --ref "$REF" --text "$RUNNER_TEMP/pr.txt" $commits

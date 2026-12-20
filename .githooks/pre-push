@@ -1,0 +1,13 @@
+#!/bin/sh
+# Before a push, the disclosure check (scripts/disclosure-check.js) on what the remote doesn't have yet: each commit's
+# message, added lines and added file names, and the branch's name. Installed by `npm install` (core.hooksPath).
+cd "$(git rev-parse --show-toplevel)" || exit 1
+remote="$1"
+zero=0000000000000000000000000000000000000000
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  # shellcheck disable=SC2046
+  node scripts/disclosure-check.js --ref "${remote_ref#refs/heads/}" $(git rev-list --no-merges "$local_sha" --not --remotes="$remote") || status=1
+done
+exit $status
