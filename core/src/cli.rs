@@ -26,8 +26,8 @@ const PREFIX: &str = "hangar-reply-";
 const REQUEST_MAX: u64 = 1_000_000;
 /// How long the app may take to have the request: it may have to start, and read every transcript first.
 const ACK_WAIT: Duration = Duration::from_secs(90);
-/// How long a member waits for the joining machine once its code is up (the code lives 300 s).
-const OFFER_WAIT: Duration = Duration::from_secs(300);
+/// How long a member waits for the joining machine once its code is up: the code's life (300 s), and ADD_WAIT.
+const OFFER_WAIT: Duration = Duration::from_secs(315);
 /// How long the link may take to be online with the chain seen.
 const READY_WAIT: Duration = Duration::from_secs(30);
 const PAIR_WAIT: Duration = Duration::from_secs(60);
@@ -448,22 +448,24 @@ fn offer(cloud: &Cloud, out: &mut dyn FnMut(Value)) -> Result<(), String> {
     ready(cloud)?;
     out(json!({ "code": cloud.offer()? }));
     let mut gone: Option<Instant> = None;
-    let joined = wait(OFFER_WAIT + ADD_WAIT, || {
-        let s = cloud.status();
-        if let Some(d) = s["joined"].as_str() {
-            return Some(Ok(d.to_string()));
-        }
-        // An accepted code stops being shown before its device is in the chain: only a code gone for a while without
-        // anyone joined has expired.
-        if !s["offer"].is_null() {
-            gone = None;
-            return None;
-        }
-        let since = *gone.get_or_insert_with(Instant::now);
-        (since.elapsed() >= ADD_WAIT).then(|| Err("code_expired".to_string()))
-    });
+    let joined = wait(OFFER_WAIT, || offered(&cloud.status(), &mut gone, Instant::now()));
     out(json!({ "joined": joined.unwrap_or(Err("code_expired".into()))? }));
     Ok(())
+}
+
+/// What became of the code on show, from GET /api/cloud at `now`: who joined with it, expired, or None, still waiting.
+/// An accepted code stops being shown before its device is in the chain: only a code `gone` for a while without anyone
+/// joined has expired.
+fn offered(s: &Value, gone: &mut Option<Instant>, now: Instant) -> Option<Result<String, String>> {
+    if let Some(d) = s["joined"].as_str() {
+        return Some(Ok(d.to_string()));
+    }
+    if !s["offer"].is_null() {
+        *gone = None;
+        return None;
+    }
+    let since = *gone.get_or_insert(now);
+    (now - since >= ADD_WAIT).then(|| Err("code_expired".to_string()))
 }
 
 fn join(cloud: &Cloud, code: &str, out: &mut dyn FnMut(Value)) -> Result<(), String> {
@@ -550,8 +552,25 @@ mod tests {
 
     #[test]
     fn the_command_outwaits_the_app() {
-        assert!(ANSWER_WAIT > READY_WAIT + OFFER_WAIT + ADD_WAIT);
+        assert!(ANSWER_WAIT > READY_WAIT + OFFER_WAIT);
         assert!(ANSWER_WAIT > READY_WAIT + PAIR_WAIT);
+        assert!(OFFER_WAIT >= Duration::from_secs(300) + ADD_WAIT);
+    }
+
+    #[test]
+    fn a_code_expires_once_gone_for_a_while_with_nobody_joined() {
+        let (shown, none) = (json!({ "offer": "123456", "joined": null }), json!({ "offer": null, "joined": null }));
+        let (t0, mut gone) = (Instant::now(), None);
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(offered(&shown, &mut gone, at(0)), None);
+        assert_eq!(offered(&shown, &mut gone, at(200)), None);
+        // Gone, maybe accepted; shown again, it starts over.
+        assert_eq!(offered(&none, &mut gone, at(201)), None);
+        assert_eq!(offered(&shown, &mut gone, at(210)), None);
+        assert_eq!(offered(&none, &mut gone, at(220)), None);
+        assert_eq!(offered(&none, &mut gone, at(234)), None);
+        assert_eq!(offered(&none, &mut gone, at(235)), Some(Err("code_expired".into())));
+        assert_eq!(offered(&json!({ "offer": null, "joined": "K" }), &mut gone, at(236)), Some(Ok("K".into())));
     }
 
     #[test]
