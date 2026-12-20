@@ -106,6 +106,9 @@ pub struct Hangar {
     platform: &'static dyn platform::Platform,
     /// Remote control over the internet, once the app starts it (start_cloud); the test server leaves it off.
     cloud: std::sync::OnceLock<Arc<cloud::service::Cloud>>,
+    /// Until when herdr's recovered terminals are restored on their own whatever Settings say: Hangar started by the
+    /// login item, right after the computer starts (see herdr::Hangar::restore_after_login).
+    pub(crate) login_restore: Mutex<Option<std::time::Instant>>,
 }
 
 /// Done detection runs, as ms timestamps: the last one's start and end, and when the background thread runs next.
@@ -141,7 +144,7 @@ impl Hangar {
         std::fs::create_dir_all(&backup_dir).map_err(|e| format!("{}: {e}", backup_dir.display()))?;
         let db = db::open(&cfg.data_dir.join("state.db")).map_err(|e| e.to_string())?;
         let h = Arc::new(Hangar { claude_dirs: cfg.claude_dirs, discover: cfg.discover, backup_dir, timing: (cfg.classify_start, cfg.classify_every), db: Mutex::new(db), classifying: AtomicBool::new(false),
-            runs: Mutex::default(), wake: (Mutex::new(false), Condvar::new()), platform: platform::current(), cloud: std::sync::OnceLock::new() });
+            runs: Mutex::default(), wake: (Mutex::new(false), Condvar::new()), platform: platform::current(), cloud: std::sync::OnceLock::new(), login_restore: Mutex::new(None) });
         {
             let db = h.db();
             h.scan_all(&db).and_then(|_| h.seed_done(&db)).and_then(|_| h.scan_all(&db)).map_err(|e| e.to_string())?;

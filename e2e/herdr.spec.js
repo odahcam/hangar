@@ -122,6 +122,14 @@ test("Settings turn herdr off, make restoring wait to be asked and set the hc pa
   await expect(page.locator("#herdrHc")).toBeHidden();
 });
 
+// Against the real core: opened by hand, restoring waits to be asked unless turned on; at login it restores either way.
+test("Settings start with restoring only when asked, and say a start at login restores either way", async ({ page }) => {
+  page = await srv.open(page);
+  await page.locator("#settingsBtn").click();
+  await expect(page.locator("#herdrAuto")).toHaveValue("0");
+  await expect(page.locator("#herdrLogin")).toHaveText("When Hangar opens at login, right after the computer starts, it resumes them automatically either way.");
+});
+
 // The SessionStart hook, per account, against the real core: it lands in the account's own settings.json.
 const settingsOf = () => path.join(w.claude, "settings.json");
 const hookIn = () => { try { return JSON.parse(fs.readFileSync(settingsOf(), "utf8")).hooks?.SessionStart?.some((g) => g.hooks.some((h) => h.command.includes("--session-start"))) ?? false; } catch { return false; } };

@@ -1,13 +1,16 @@
 // SQLite state. The schema matches the Node server's state.db exactly, so existing installs keep their data.
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use std::collections::HashMap;
 
 // transcript/activity/msg are derived caches: on a schema bump they are dropped and rebuilt from the jsonl files.
 const SCHEMA: &str = "5";
 
 pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
-    let db = Connection::open(path)?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    // One transaction for the whole schema: each commit waits for the disk, and one per table took a new database about
+    // a second on Windows, many times that with the disk busy. Immediate: another opener waits its turn.
+    let db = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
     // Every session is pending unless a state row says otherwise; priority null = not triaged yet.
     // done_by: 'user' | 'seed' (first-run 14-day cutoff) | 'suggestion' (confirmed by the user) | 'auto' (classifier, >= 0.90).
     db.execute_batch(
@@ -39,7 +42,64 @@ pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
           id text primary key, offset integer not null, done integer not null, confidence real not null, evidence text, reason text,
           quoted integer not null, dismissed integer not null default 0, cost_usd real, at text not null, error text);",
     )?;
-    Ok(db)
+    db.commit()?;
+    Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A database file of its own, gone with it.
+    struct File(std::path::PathBuf);
+    impl File {
+        fn new(name: &str) -> File {
+            let f = std::env::temp_dir().join(format!("hangar-db-{name}-{}.db", std::process::id()));
+            let _ = std::fs::remove_file(&f);
+            File(f)
+        }
+        /// How many transactions wrote to it: the change counter in SQLite's file header.
+        fn commits(&self) -> u32 {
+            u32::from_be_bytes(std::fs::read(&self.0).unwrap()[24..28].try_into().unwrap())
+        }
+    }
+    impl Drop for File {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_new_database_is_one_commit_and_opening_it_again_none() {
+        let f = File::new("new");
+        drop(open(&f.0).unwrap());
+        assert_eq!(f.commits(), 1);
+        drop(open(&f.0).unwrap());
+        assert_eq!(f.commits(), 1);
+    }
+
+    #[test]
+    fn an_older_schema_drops_the_caches_and_keeps_the_state() {
+        let f = File::new("old");
+        let db = open(&f.0).unwrap();
+        set_meta(&db, "schema", "4").unwrap();
+        db.execute_batch("insert into state (id, note) values ('s', 'kept'); insert into activity values ('s', '2026-01-01', 3);").unwrap();
+        drop(db);
+        let db = open(&f.0).unwrap();
+        assert_eq!(get_meta(&db, "schema").unwrap().as_deref(), Some(SCHEMA));
+        assert_eq!(db.query_row("select note from state", [], |r| r.get::<_, String>(0)).unwrap(), "kept");
+        assert_eq!(db.query_row("select count(*) from activity", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn several_open_a_new_database_at_once() {
+        let f = File::new("race");
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..6).map(|_| s.spawn(|| open(&f.0).map(drop))).collect();
+            all.into_iter().for_each(|t| t.join().unwrap().unwrap());
+        });
+        assert_eq!(f.commits(), 1);
+    }
 }
 
 #[derive(Clone, Default)]

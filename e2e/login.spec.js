@@ -186,6 +186,28 @@ test.describe("the login item, the person's own", () => {
     expect(mine().map((v) => v.key.split("\\")[0])).toEqual(["HKCU"]);
   });
 
+  // Windows' Startup apps (Task Manager, Settings) turn a login item off in StartupApproved\Run, leaving the Run value:
+  // the person's choice, kept, not undone by Hangar writing the item again.
+  test("Open at Login turned off in Windows' Startup apps stays off, and Settings say so", async () => {
+    app = await start([], { HANGAR_E2E_LOGIN: "1" });
+    await app.menu("login");
+    await waitFor(() => ours());
+    await app.stop(); app = null;
+    const approved = KEYS.find((k) => k.startsWith("HKCU") && k.endsWith("StartupApproved\\Run"));
+    const OFF = "030000000000000000000000";
+    execFileSync("reg", ["add", approved, "/v", NAME, "/t", "REG_BINARY", "/d", OFF, "/f"]);
+    const approvedData = () => execFileSync("reg", ["query", approved, "/v", NAME], { encoding: "utf8" }).match(/REG_BINARY\s+(\w+)/)?.[1];
+    app = await start([], { HANGAR_E2E_LOGIN: "1" });
+    const page = await app.open();
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByRole("checkbox", { name: "Open at login" })).not.toBeChecked();
+    expect(ours()).toBeTruthy();
+    expect(approvedData()).toBe(OFF);
+    // Turned on again in Hangar, it is on again in Windows too.
+    await page.getByRole("checkbox", { name: "Open at login" }).check();
+    await waitFor(() => approvedData()?.startsWith("02"));
+  });
+
   test("Open at Login turned off stays off on the next start", async () => {
     app = await start([], { HANGAR_E2E_LOGIN: "1" });
     await app.menu("login");
