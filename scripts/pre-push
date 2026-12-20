@@ -1,0 +1,14 @@
+#!/bin/sh
+# hangar disclosure check (installed by scripts/install-hooks.js; edit scripts/pre-push, not the copy in .git/hooks).
+# Before a push, the disclosure check on what the remote doesn't have yet: each commit's message, added lines and added
+# file names, and the branch's name. The check is the copy beside this hook, so it runs in every worktree, whatever
+# branch is checked out there.
+remote="$1"
+zero=0000000000000000000000000000000000000000
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  # shellcheck disable=SC2046
+  node "$(dirname "$0")/disclosure-check.js" --ref "${remote_ref#refs/heads/}" $(git rev-list "$local_sha" --not --remotes="$remote") || status=1
+done
+exit $status

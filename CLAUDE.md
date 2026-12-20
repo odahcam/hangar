@@ -19,6 +19,18 @@ An architectural decision (how something is implemented or structured in this re
 This repository is public: files, commits, issues, PRs, comments and releases never name the user's clients or their
 security rules, nor the user's machines, accounts and paths. Say "a corporate Windows machine", "another machine".
 
+A security analysis (a security problem not fixed yet, how it is reached, the part still to do) never goes into this
+repository: not in a file, ADR, commit message, branch name, issue, PR, release or code comment. It goes in a private
+draft security advisory on GitHub (Security > Advisories > New draft advisory), seen only by the maintainers. The
+problem is fixed first; only then can anything public say what it was. Before writing anything public about a fix,
+read it as someone looking for a way in would.
+
+The disclosure check (`scripts/disclosure-check.js`) stops the words such an analysis uses: before every push (the
+pre-push hook `npm install` puts in the repository's own hooks folder, for all its worktrees) and in CI
+(`.github/workflows/disclosure.yml`, also on a PR's title and body). It catches careless wording, not every way of
+saying it: the rule above is what holds. The trailer `Security-disclosure: fixed` passes a commit, and only with the
+user's ok for that commit.
+
 ## Merge
 
 A PR is merged only with the user's explicit ok for that PR, after they tested it. A reference to items of a list ("1
