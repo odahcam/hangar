@@ -4,10 +4,8 @@
 // a new pid; one whose claude just exited keeps its pid, and its note is dropped. A recovered terminal whose shell sits
 // at its prompt gets the session's resume line typed into it, in the same pane: on the tick, from the global button
 // and `Hangar --restore`, and from the session's own Resume.
-// The tick restores on its own only for a while after Hangar starts from the login item, when the computer has just
-// started and nobody is typing into a shell yet, or with Settings' restoring on its own (off by default). The line is
-// typed with `hc send`, which waits for a draft the person is typing and then submits it to whatever runs in the
-// terminal by then: a tick while someone works could put it into a program they just opened (ssh, a password prompt).
+// The tick restores on its own only for a while after Hangar starts from the login item, or with Settings' restoring
+// on its own (off by default).
 // Settings (in meta): the integration on or off (off drops the notes and leaves Resume opening a tab), restoring on
 // the tick or only when asked, and the hc to call.
 use crate::{db, proc};
@@ -329,9 +327,7 @@ impl Hangar {
         if !term(bin, &t.addr).is_some_and(|n| n.pid == t.pid && n.at_prompt()) {
             return Err("the shell is no longer at its prompt".into());
         }
-        // Still a race: hc send holds the line while the person types a draft, then submits it to whatever runs by then,
-        // and hc has no send conditioned on the foreground. What it reached is checked after, so a line that went to
-        // another program is said, not reported as restored.
+        // What the line reached is checked after: anything but the session coming back is said, not reported as restored.
         let o = run(bin, &["send", &t.addr, &line], Duration::from_secs(90));
         if !o.ok {
             return Err(o.err.trim().to_string());
@@ -344,8 +340,7 @@ impl Hangar {
     /// process (on Windows hc reports the shell in front even while claude runs), or noted as running there. The resume helper,
     /// which takes the id too, is waited past: it can start and claude still fail. An error names the program that got
     /// the line instead, or says the session didn't start. A program's name won't do: a claude or a node REPL the
-    /// person had just opened would take the line as its input. It tells a line that went elsewhere from one that
-    /// worked; it can't take it back.
+    /// person had just opened would take the line as its input.
     fn landed(&self, bin: &str, addr: &str, shell: u32, id: &str) -> Result<(), String> {
         let resumes = |args: &[String]| args.windows(2).any(|w| w[0] == "--resume" && w[1] == id);
         let end = std::time::Instant::now() + Duration::from_secs(10);

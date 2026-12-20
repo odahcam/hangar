@@ -82,8 +82,7 @@ test("Resume and the global restore type into the recovered terminal instead of 
   assert.equal(sends().length, 2);
 });
 
-// Opened by hand, someone may be typing into a shell: `hc send` would hold the line for their draft and then submit it
-// to whatever runs there by then. Restoring on its own waits for Settings to turn it on.
+// Opened by hand, restoring on its own waits for Settings to turn it on.
 test("opened by hand, a recovered terminal is left to the button unless Settings turn restoring on its own on", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
   setTerms([{ address: "t1", pid: 4242, fg: 4242, labels: { [SESSION]: s.id, [PID]: "1" } }]);
@@ -160,9 +159,8 @@ test("a program opened in the shell while the line is made ready doesn't get it"
   assert.equal(sends().length, 0);
 });
 
-// hc send holds the line while someone types a draft, then submits it to whatever runs by then: no way to stop that
-// from Hangar, but it is said, not reported as restored.
-test("a line that went to another program, opened while hc held it, is reported as not restored", async () => {
+// What the line reached is checked: another program in front is said, not reported as restored.
+test("a line that went to another program is reported as not restored", async () => {
   const s = addSession(w, { cwd: "/w/acme/api", turns: [{ user: "a" }] });
   setTerms([]);
   srv = await start();
