@@ -1,6 +1,6 @@
 // Hangar from a command line: `hangar-cli <command>` (commands.rs has them all), a console program beside the app's.
-// The app's own executable takes three of them as flags, with plain text answers: `Hangar --offer`, `Hangar --pair`
-// (the code on stdin) and `Hangar --restore`.
+// The app's own executable takes two of them as flags, with plain text answers: `Hangar --offer` and `Hangar --pair`
+// (the code on stdin).
 //
 // The running app does the work. The command writes its request in a reply file and starts the app again with the
 // file's path; the single instance plugin hands those arguments to the running app (or that launch becomes the app,
@@ -33,8 +33,7 @@ const READY_WAIT: Duration = Duration::from_secs(30);
 const PAIR_WAIT: Duration = Duration::from_secs(60);
 /// How long an accepted code's device may take to be in the chain.
 const ADD_WAIT: Duration = Duration::from_secs(15);
-/// How long the app may take to answer, once it has the request: longer than any command's own wait. Restoring waits for
-/// hc to type into each terminal, up to its 60 s hold on a person's unfinished draft.
+/// How long the app may take to answer, once it has the request: longer than any command's own wait.
 const ANSWER_WAIT: Duration = Duration::from_secs(650);
 
 const FAILED: i32 = 1;
@@ -53,7 +52,7 @@ pub trait App: Send + Sync + 'static {
 }
 
 /// The app's own flags, from before hangar-cli, and the commands they are.
-const FLAGS: &[(&str, [&str; 2])] = &[("--offer", ["machine", "offer"]), ("--pair", ["machine", "join"]), ("--restore", ["herdr", "restore"])];
+const FLAGS: &[(&str, [&str; 2])] = &[("--offer", ["machine", "offer"]), ("--pair", ["machine", "join"])];
 
 fn flag(argv: &[String]) -> Option<Vec<String>> {
     FLAGS.iter().find(|(f, _)| argv.get(1).is_some_and(|a| a == f)).map(|(_, c)| c.map(String::from).into())
@@ -61,7 +60,13 @@ fn flag(argv: &[String]) -> Option<Vec<String>> {
 
 /// Whether the app was started by a command, to answer it: it comes up without its window.
 pub fn launched(argv: &[String]) -> bool {
-    argv.iter().any(|a| a == REPLY)
+    reply_arg(argv).is_some()
+}
+
+/// The reply file's path, in the one form a command starts the app with: `<exe> --reply <path>`. Nowhere else in the
+/// arguments: a launch with other arguments (a hangar:// link on Windows comes as one) can't slip it in.
+fn reply_arg(argv: &[String]) -> Option<&str> {
+    (argv.len() == 3 && argv[1] == REPLY).then(|| argv[2].as_str())
 }
 
 /// In the app's executable, before the app starts: Some(exit code) when it was one of its flags.
@@ -73,7 +78,7 @@ pub fn client() -> Option<i32> {
     let args = flag(&argv)?;
     attach_console();
     if argv.len() > 2 {
-        eprintln!("usage: Hangar --offer | Hangar --pair (the code on stdin) | Hangar --restore");
+        eprintln!("usage: Hangar --offer | Hangar --pair (the code on stdin)");
         return Some(USAGE);
     }
     Some(ask(&args, std::env::current_exe().map_err(|e| e.to_string()), true))
@@ -147,13 +152,9 @@ fn print(v: &Value) -> i32 {
 
 /// One answer as the app's flags have always printed it.
 fn plain(v: &Value) -> Vec<String> {
-    let terminal = |v: &Value| format!("{} {}", v["terminal"].as_str().unwrap_or(""), v["session"].as_str().unwrap_or(""));
-    let each = |k: &str| v[k].as_array().cloned().unwrap_or_default();
     let mut out: Vec<String> = v["code"].as_str().map(String::from).into_iter().collect();
     out.extend(v["joined"].as_str().map(|d| format!("joined: {d}")));
     out.extend(v["paired"].as_str().map(|d| format!("paired: {d}")));
-    out.extend(each("restored").iter().map(|v| format!("restored: {}", terminal(v))));
-    out.extend(each("failed").iter().map(|v| format!("failed: {} ({})", terminal(v), v["error"].as_str().unwrap_or(""))));
     out
 }
 
@@ -287,7 +288,7 @@ fn attach_console() {
 /// The reply file of a request: only one the command made, in the temp folder under its own name, so the arguments
 /// can't make the app write anywhere else.
 fn reply_file(argv: &[String]) -> Option<File> {
-    let p = PathBuf::from(argv.get(argv.iter().position(|a| a == REPLY)? + 1)?);
+    let p = PathBuf::from(reply_arg(argv)?);
     let name = p.file_name()?.to_str()?;
     let hex = name.strip_prefix(PREFIX)?.strip_suffix(".jsonl")?;
     if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -297,7 +298,23 @@ fn reply_file(argv: &[String]) -> Option<File> {
     if p.parent()?.canonicalize().ok()? != tmp || !std::fs::symlink_metadata(&p).ok()?.is_file() {
         return None;
     }
-    OpenOptions::new().read(true).append(true).open(&p).ok()
+    let mut open = OpenOptions::new();
+    open.read(true).append(true);
+    // Not through a link put there after the look above, and checked on what was opened: a regular file of this
+    // user's that only they can read and write, as the command made it.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NOFOLLOW);
+    let f = open.open(&p).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = f.metadata().ok()?;
+        // SAFETY: getuid has no failure mode.
+        if !m.is_file() || m.uid() != unsafe { libc::getuid() } || m.mode() & 0o077 != 0 {
+            return None;
+        }
+    }
+    Some(f)
 }
 
 /// The reply file, and its first line: the command's words and what it read from stdin.
@@ -376,7 +393,7 @@ fn answer(app: &impl App, call: &Invocation, secret: Option<&str>, out: &mut dyn
             if method != "GET" {
                 app.changed();
             }
-            // Some of it didn't work (herdr restore): said by the exit code too.
+            // Some of it didn't work (an answer with a `failed` list): said by the exit code too.
             let failed = v["failed"].as_array().is_some_and(|f| !f.is_empty());
             out(v);
             return Ok(if failed { FAILED } else { 0 });
@@ -512,7 +529,18 @@ mod tests {
         let name = format!("{PREFIX}{}.jsonl", "ab".repeat(16));
         let ok = std::env::temp_dir().join(&name);
         std::fs::write(&ok, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Another user could read or write one open to them: refused, as only the command's own 0600 is taken.
+            std::fs::set_permissions(&ok, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(reply_file(&args(&["h", REPLY, ok.to_str().unwrap()])).is_none(), "open to others");
+            std::fs::set_permissions(&ok, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         assert!(reply_file(&args(&["h", REPLY, ok.to_str().unwrap()])).is_some());
+        // Only in the form the command starts the app with.
+        assert!(reply_file(&args(&["h", "hangar://x", REPLY, ok.to_str().unwrap()])).is_none());
+        assert!(reply_file(&args(&["h", REPLY, ok.to_str().unwrap(), "more"])).is_none());
         let missing = std::env::temp_dir().join(format!("{PREFIX}{}.jsonl", "cd".repeat(16)));
         assert!(reply_file(&args(&["h", REPLY, missing.to_str().unwrap()])).is_none());
         let elsewhere = std::env::temp_dir().join("x").join(&name);
@@ -589,10 +617,15 @@ mod tests {
         assert_eq!(flag(&args(&["h", "--pair"])), Some(args(&["machine", "join"])));
         assert_eq!(flag(&args(&["h", "hangar://auth/callback?x --pair"])), None);
         assert!(!launched(&args(&["h", "--hidden"])) && launched(&args(&["h", REPLY, "f"])));
+        // Anywhere but right after the executable, or with more after it, it isn't a command's launch.
+        assert!(!launched(&args(&["h", "hangar://x", REPLY, "f"])) && !launched(&args(&["h", REPLY, "f", "g"])) && !launched(&args(&["h", REPLY])));
 
         let path = std::env::temp_dir().join(format!("{PREFIX}{}.jsonl", "ef".repeat(16)));
         let request = |text: &str| {
             std::fs::write(&path, format!("{text}\n")).unwrap();
+            // As the command makes it: its owner's alone.
+            #[cfg(unix)]
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
             read_request(&args(&["h", REPLY, path.to_str().unwrap()])).map(|(_, a, s)| (a, s))
         };
         assert_eq!(request(r#"{"args":["machine","join"],"stdin":"ABC123"}"#), Some((args(&["machine", "join"]), Some("ABC123".into()))));
@@ -614,7 +647,5 @@ mod tests {
         assert_eq!(plain(&json!({ "code": "123456" })), ["123456"]);
         assert_eq!(plain(&json!({ "joined": "K" })), ["joined: K"]);
         assert_eq!(plain(&json!({ "paired": "K" })), ["paired: K"]);
-        let r = json!({ "restored": [{ "terminal": "t1", "session": "s1" }], "failed": [{ "terminal": "t2", "session": "s2", "error": "busy" }] });
-        assert_eq!(plain(&r), ["restored: t1 s1", "failed: t2 s2 (busy)"]);
     }
 }

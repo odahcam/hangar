@@ -15,7 +15,8 @@ Came in with PR #33. The rules agreed are in `docs/decisions.md`, "Command line 
 ## What went wrong or was dropped, and why
 
 - **The app's executable as the command line.** On Windows it is a GUI program: a shell neither waits for it nor gets
-  its output. It keeps only `--offer`, `--pair` and `--restore`.
+  its output. It keeps only `--offer` and `--pair` (`--restore` went with Hangar's restoring of herdr sessions, ADR
+  0003).
 - **Commands written in the skills**, as `pair-machines` had them. They would have to be kept up by hand with every
   change.
 - **Two commands at once with Hangar closed started two apps on macOS.** The single instance plugin looks for a running

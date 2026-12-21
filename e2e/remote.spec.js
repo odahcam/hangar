@@ -137,35 +137,6 @@ test("another machine's openers are checked: one naming an unknown shell or app 
   await expect(page.locator("img[src^='http']")).toHaveCount(0);
 });
 
-test("another machine's herdr terminals are restored by that machine, and this one's stay off its screen", async ({ page }) => {
-  w = makeWorld();
-  const s = addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
-  srv = await launch(w);
-  let lost = [{ terminal: "t7", session: s.id }];
-  const restores = [];
-  await machines(["studio-device"], (device, method, path) => {
-    if (path === "/api/machine") return { json: { name: "Studio" } };
-    if (path === "/api/herdr") return { json: { enabled: true, available: true, restorable: lost } };
-    if (path === "/api/restore-herdr") { restores.push(device); const r = lost; lost = []; return { json: { restored: r, failed: [] } }; }
-  });
-  page = await srv.open(page);
-  // This machine has none.
-  await expect(page.locator("#list li .title")).toHaveText(["Rate limiter"]);
-  await expect(page.locator("#restoreHerdr")).toBeHidden();
-  await page.locator("#machine").selectOption("studio-device");
-  const b = page.locator("#restoreHerdr");
-  await expect(b).toHaveText("Restore 1 in herdr");
-  await b.click();
-  await expect(page.locator("#toast")).toContainText("Sessions restored in herdr");
-  expect(restores).toEqual(["studio-device"]);
-  await expect(b).toBeHidden();
-  // Back on this machine, the other's terminals don't follow.
-  lost = [{ terminal: "t8", session: s.id }];
-  await page.locator("#remoteBack").click();
-  await expect(page.locator("#list li .title")).toHaveText(["Rate limiter"]);
-  await expect(b).toBeHidden();
-});
-
 test("the openers of the machine left behind never show on the next one's sessions", async ({ page }) => {
   w = makeWorld();
   addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
