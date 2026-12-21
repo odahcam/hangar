@@ -1,6 +1,5 @@
 // What a paired device may ask of this machine (handle_remote): nothing until remote control is on here, then only the
-// session list, the actions on a session, the openers and herdr status, and restoring herdr terminals, each one logged
-// with the device that asked.
+// session list, the actions on a session, and the openers and herdr status, each one logged with the device that asked.
 const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { makeWorld, addSession, startServer, cleanup, calls } = require("./helpers");
@@ -48,7 +47,7 @@ test("a paired device reaches the sessions, never accounts, transfers, the class
   assert.deepEqual(calls(w, "claude"), []);
 });
 
-test("a paired device reads this machine's openers and herdr status and restores its herdr terminals; their settings stay out", async () => {
+test("a paired device reads this machine's openers and herdr status; their settings stay out", async () => {
   srv = await startServer(w, { HANGAR_TEST_REMOTE: "1" });
   await srv.api("PATCH", "/api/remote", { enabled: true });
   const openers = await remote("GET", "/api/openers");
@@ -56,15 +55,15 @@ test("a paired device reads this machine's openers and herdr status and restores
   assert.deepEqual(openers.json, (await srv.api("GET", "/api/openers")).json);
   const herdr = await remote("GET", "/api/herdr");
   assert.equal(herdr.status, 200);
-  assert.deepEqual(Object.keys(herdr.json), ["enabled", "available", "restorable", "restoring"], "no local paths for the paired device");
+  assert.deepEqual(Object.keys(herdr.json), ["enabled", "available"], "no local paths for the paired device");
   assert.equal(herdr.json.enabled, true);
   for (const p of ["/api/herdr/x", "/api/herdr/"]) {
     const r = await remote("GET", p);
-    if (r.status < 400) assert.deepEqual(Object.keys(r.json), ["enabled", "available", "restorable", "restoring"], p);
+    if (r.status < 400) assert.deepEqual(Object.keys(r.json), ["enabled", "available"], p);
   }
-  // Without hc here the restore is refused by the herdr code, not by remote control.
-  assert.deepEqual((await remote("POST", "/api/restore-herdr")).json, { error: "no_hc" });
-  for (const [m, p, b] of [["PATCH", "/api/openers", { app: "x" }], ["PATCH", "/api/herdr", { auto: false }], ["PATCH", "/api/account", { dir: w.claude, sessionStartHook: true }]]) {
+  // Nothing of herdr's types into this machine's terminals from another.
+  assert.deepEqual((await remote("POST", "/api/restore-herdr")).json, { error: "remote_forbidden" });
+  for (const [m, p, b] of [["PATCH", "/api/openers", { app: "x" }], ["PATCH", "/api/herdr", { enabled: false }], ["PATCH", "/api/account", { dir: w.claude, hidden: true }]]) {
     assert.deepEqual((await remote(m, p, b)).json, { error: "remote_forbidden" }, `${m} ${p}`);
   }
 });

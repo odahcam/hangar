@@ -14,6 +14,7 @@ mod herdr;
 pub mod hook;
 mod insights;
 mod open;
+mod osc7577;
 pub mod platform;
 mod proc;
 mod remote;
@@ -106,9 +107,6 @@ pub struct Hangar {
     platform: &'static dyn platform::Platform,
     /// Remote control over the internet, once the app starts it (start_cloud); the test server leaves it off.
     cloud: std::sync::OnceLock<Arc<cloud::service::Cloud>>,
-    /// Until when herdr's recovered terminals are restored on their own whatever Settings say: Hangar started by the
-    /// login item, right after the computer starts (see herdr::Hangar::restore_after_login).
-    pub(crate) login_restore: Mutex<Option<std::time::Instant>>,
 }
 
 /// Done detection runs, as ms timestamps: the last one's start and end, and when the background thread runs next.
@@ -144,7 +142,7 @@ impl Hangar {
         std::fs::create_dir_all(&backup_dir).map_err(|e| format!("{}: {e}", backup_dir.display()))?;
         let db = db::open(&cfg.data_dir.join("state.db")).map_err(|e| e.to_string())?;
         let h = Arc::new(Hangar { claude_dirs: cfg.claude_dirs, discover: cfg.discover, backup_dir, timing: (cfg.classify_start, cfg.classify_every), db: Mutex::new(db), classifying: AtomicBool::new(false),
-            runs: Mutex::default(), wake: (Mutex::new(false), Condvar::new()), platform: platform::current(), cloud: std::sync::OnceLock::new(), login_restore: Mutex::new(None) });
+            runs: Mutex::default(), wake: (Mutex::new(false), Condvar::new()), platform: platform::current(), cloud: std::sync::OnceLock::new() });
         {
             let db = h.db();
             h.scan_all(&db).and_then(|_| h.seed_done(&db)).and_then(|_| h.scan_all(&db)).map_err(|e| e.to_string())?;
@@ -411,7 +409,6 @@ impl Hangar {
             ("PATCH", "herdr") => return self.set_herdr(&parse()?),
             ("GET", "openers") => return Ok(self.openers_status()),
             ("PATCH", "openers") => return self.set_opener(&parse()?),
-            ("POST", "restore-herdr") => return self.herdr_restore_all(),
             ("POST", "herdr-window") => return self.herdr_window(),
             ("POST", "classify") => return Ok(self.run_now()),
             ("GET", "classifier") => return Ok(self.classifier_schedule()),

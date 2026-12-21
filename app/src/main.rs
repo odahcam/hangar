@@ -390,7 +390,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
-    // `Hangar --offer` / `--pair` / `--restore`: a command that asks the running app (see core/src/cli.rs).
+    // `Hangar --offer` / `--pair`: a command that asks the running app (see core/src/cli.rs).
     if let Some(code) = hangar_core::cli::client() {
         std::process::exit(code);
     }
@@ -488,11 +488,7 @@ fn main() {
                 if let Err(e) = hangar.start_cloud() {
                     eprintln!("cloud: {e}");
                 }
-                // Only the one instance types into herdr's terminals. Started by the login item, the computer has just
-                // started: its recovered terminals are restored on their own for a while (herdr.rs).
-                if from_login {
-                    hangar.restore_after_login();
-                }
+                // Only the one instance notes herdr's terminals.
                 hangar.spawn_herdr();
             }
             // The CLI suite points a test instance at a local relay and identity stand-in (see hangar-server.rs).

@@ -1,15 +1,10 @@
-// Claude sessions in herdr-core (`hc`) terminals come back after the computer restarts. hc's recovery (`hc keep`)
-// replaces a lost program with a fresh shell and never reruns it, so Hangar keeps a note on each terminal, in hc labels:
-// the session running in it (hangar.session) and the terminal's pid at the time (hangar.pid). A recovered terminal has
-// a new pid; one whose claude just exited keeps its pid, and its note is dropped. A recovered terminal whose shell sits
-// at its prompt gets the session's resume line typed into it, in the same pane: on the tick, from the global button
-// and `Hangar --restore`, and from the session's own Resume.
-// The tick restores on its own only for a while after Hangar starts from the login item, when the computer has just
-// started and nobody is typing into a shell yet, or with Settings' restoring on its own (off by default). The line is
-// typed with `hc send`, which waits for a draft the person is typing and then submits it to whatever runs in the
-// terminal by then: a tick while someone works could put it into a program they just opened (ssh, a password prompt).
-// Settings (in meta): the integration on or off (off drops the notes and leaves Resume opening a tab), restoring on
-// the tick or only when asked, and the hc to call.
+// Claude sessions in herdr-core (`hc`) terminals. They come back after the computer restarts through hc itself: the
+// account's SessionStart hook tells the terminal how to bring the session back (osc7577.rs), and hc's recovery
+// (`hc keep`) runs that again in the same terminal. Hangar types nothing into a terminal. It keeps a note on each
+// terminal, in hc labels, of the session running in it (hangar.session) and the terminal's pid at the time
+// (hangar.pid), to show a running session's terminal and to suggest where to open it; a note whose claude no longer
+// runs there is dropped. Settings (in meta): the integration on or off (off drops the notes and leaves Resume opening
+// a tab), and the hc to call.
 use crate::{db, proc};
 use crate::{ApiError, ApiResult, Hangar};
 use serde_json::{json, Value};
@@ -24,33 +19,17 @@ pub(crate) const PID: &str = "hangar.pid";
 const TICK: Duration = Duration::from_secs(15);
 const HC_WAIT: Duration = Duration::from_secs(10);
 const ON: &str = "herdr_on";
-const AUTO: &str = "herdr_auto";
 const HC_PATH: &str = "herdr_hc";
-/// How long after a start from the login item the tick restores on its own.
-const LOGIN_RESTORE: Duration = Duration::from_secs(10 * 60);
 
 /// The notes were dropped since the integration went off; the tick drops them once, then leaves hc alone.
 static FORGOTTEN: AtomicBool = AtomicBool::new(false);
+/// The accounts' hooks are still to be looked at: Hangar just opened, or hc didn't answer the last time.
+static HOOKS_DUE: AtomicBool = AtomicBool::new(true);
 
 pub(crate) struct Term {
     pub addr: String,
     pub pid: u32,
-    /// The terminal's foreground process; equal to `pid` when its own shell sits at the prompt.
-    pub fg_pid: Option<u32>,
-    pub fg_name: String,
-    /// The foreground process's command line.
-    pub fg_argv: Vec<String>,
-    /// On Windows, a program running under the terminal's shell (see under_shell): hc reports the shell in front there
-    /// even while a program runs, so the foreground doesn't say whether the shell is at its prompt.
-    pub child: Option<String>,
     labels: HashMap<String, String>,
-}
-
-/// Whether the foreground can't tell the shell's prompt from a program it runs, as with hc on Windows; then what runs
-/// under the shell is looked at instead. HANGAR_HC_CHILDREN does it elsewhere in a debug build, for the tests. Not on
-/// macOS and Linux: a prompt's own helpers (gitstatusd) run under the shell while it waits.
-fn under_shell() -> bool {
-    cfg!(windows) || (cfg!(debug_assertions) && std::env::var_os("HANGAR_HC_CHILDREN").is_some())
 }
 
 impl Term {
@@ -59,14 +38,6 @@ impl Term {
     }
     fn noted_session(&self) -> Option<&str> {
         self.label(SESSION)
-    }
-    /// The terminal's own shell sits at its prompt: in front, with nothing running under it (where that is looked at).
-    fn at_prompt(&self) -> bool {
-        self.fg_pid == Some(self.pid) && self.child.is_none()
-    }
-    /// Its noted claude was lost with the terminal's program and the new shell is at its prompt.
-    fn recovered(&self) -> bool {
-        self.noted_session().is_some() && self.label(PID) != Some(&self.pid.to_string()) && self.at_prompt()
     }
 }
 
@@ -112,21 +83,10 @@ fn json_of(bin: &str, args: &[&str]) -> Option<Value> {
 pub(crate) fn term(bin: &str, addr: &str) -> Option<Term> {
     let g = json_of(bin, &["get", addr, "--json"]).filter(|g| g["state"] == "live")?;
     let labels = g["labels"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
-    let pid = g["pid"].as_u64()? as u32;
-    // Another machine's terminal: its processes aren't here.
-    let local = !addr.contains('/');
-    Some(Term {
-        addr: g["address"].as_str()?.to_string(),
-        pid,
-        child: if under_shell() && local { proc::descendant(pid) } else { None },
-        fg_pid: g["foreground"]["pid"].as_u64().map(|p| p as u32),
-        fg_name: g["foreground"]["name"].as_str().unwrap_or("").to_string(),
-        fg_argv: g["foreground"]["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect(),
-        labels,
-    })
+    Some(Term { addr: g["address"].as_str()?.to_string(), pid: g["pid"].as_u64()? as u32, labels })
 }
 
-/// This machine's live terminals. Another machine's (`machine/t7`) aren't restored here.
+/// This machine's live terminals. Another machine's (`machine/t7`) are its own Hangar's.
 fn terminals(bin: &str) -> Option<Vec<Term>> {
     let ls = json_of(bin, &["ls", "--json"])?;
     let addrs = ls["terminals"].as_array()?.iter().filter_map(|t| t["address"].as_str()).filter(|a| !a.contains('/'));
@@ -173,10 +133,6 @@ fn herdr_app_error(o: &proc::Output) -> String {
     said.or_else(|| Some(o.err.trim().to_string()).filter(|e| !e.is_empty())).unwrap_or_else(|| format!("herdr-app: {}", o.out.trim()))
 }
 
-/// One restore at a time: the background pass, Resume and the global button would otherwise each find the same
-/// terminal recovered and type into it twice.
-static RESTORING: Mutex<()> = Mutex::new(());
-
 /// The terminal pid each running claude descends from. The foreground process won't do: while a tool runs it is the
 /// tool, and the note would come and go with it.
 fn claude_terminals(claude_pids: &[(String, u32)], term_pids: &[u32]) -> HashMap<u32, String> {
@@ -198,22 +154,6 @@ fn claude_terminals(claude_pids: &[(String, u32)], term_pids: &[u32]) -> HashMap
     out
 }
 
-/// POSIX shells and PowerShell; anything else isn't typed into.
-fn shell_line(shell: &str, cwd: &str, argv: &[String]) -> Option<String> {
-    let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell).trim_start_matches('-').trim_end_matches(".exe").to_ascii_lowercase();
-    match name.as_str() {
-        "zsh" | "bash" | "sh" | "dash" | "ksh" => {
-            let q = crate::open::posix_quote;
-            Some(format!("cd {} && {}", q(cwd), argv.iter().map(|a| q(a)).collect::<Vec<_>>().join(" ")))
-        }
-        "pwsh" | "powershell" => {
-            let q = crate::open::pwsh_quote;
-            Some(format!("Set-Location -LiteralPath {}; & {}", q(cwd), argv.iter().map(|a| q(a)).collect::<Vec<_>>().join(" ")))
-        }
-        _ => None,
-    }
-}
-
 impl Hangar {
     fn herdr_meta(&self, k: &str) -> Option<String> {
         db::get_meta(&self.db(), k).ok().flatten()
@@ -224,20 +164,6 @@ impl Hangar {
     /// The hc path set in Settings, if any.
     pub(crate) fn herdr_hc_path(&self) -> Option<String> {
         self.herdr_meta(HC_PATH).filter(|p| !p.is_empty())
-    }
-    /// Settings' restoring on its own: off unless turned on.
-    fn herdr_auto(&self) -> bool {
-        self.herdr_meta(AUTO).as_deref() == Some("1")
-    }
-    /// Started by the login item: the tick restores on its own for LOGIN_RESTORE from now (HANGAR_LOGIN_RESTORE_MS
-    /// paces it in a debug build, for the tests).
-    pub fn restore_after_login(&self) {
-        let window = std::env::var("HANGAR_LOGIN_RESTORE_MS").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| v.parse().ok()).map(Duration::from_millis);
-        *self.login_restore.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now() + window.unwrap_or(LOGIN_RESTORE));
-    }
-    /// Whether the tick restores on its own now: Settings say so, or Hangar started from the login item a moment ago.
-    fn restoring_on_its_own(&self) -> bool {
-        self.herdr_auto() || self.login_restore.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|until| std::time::Instant::now() < until)
     }
     /// hc whether or not the integration is on.
     fn hc_bin(&self) -> Option<String> {
@@ -257,8 +183,7 @@ impl Hangar {
         }
     }
 
-    /// Notes which session runs in which terminal, drops the notes of claudes that exited, restores recovered terminals
-    /// (unless restoring waits to be asked for).
+    /// Notes which session runs in which terminal, and drops the notes of claudes that no longer run there.
     pub(crate) fn herdr_tick(&self) {
         if !self.herdr_on() {
             if !FORGOTTEN.swap(true, Ordering::SeqCst) {
@@ -269,7 +194,6 @@ impl Hangar {
         FORGOTTEN.store(false, Ordering::SeqCst);
         let Some(bin) = self.hc() else { return };
         let Some(terms) = terminals(&bin) else { return };
-        let auto = self.restoring_on_its_own();
         let live: Vec<(String, u32)> = self.live_sessions().into_iter().map(|(id, l)| (id, l.pid)).collect();
         let running = claude_terminals(&live, &terms.iter().map(|t| t.pid).collect::<Vec<_>>());
         for t in &terms {
@@ -284,14 +208,7 @@ impl Hangar {
                         let _ = db::set_meta(&self.db(), &space_key(id), space);
                     }
                 }
-            } else if t.recovered() {
-                if !auto {
-                    continue;
-                }
-                if let Err(e) = self.restore_in(&bin, t) {
-                    eprintln!("herdr: {}: {e}", t.addr);
-                }
-            } else if t.noted_session().is_some() && t.label(PID) == Some(&pid) {
+            } else if t.noted_session().is_some() || t.label(PID).is_some() {
                 run(&bin, &["label", &t.addr, &format!("{SESSION}="), &format!("{PID}=")], HC_WAIT);
             }
         }
@@ -305,87 +222,44 @@ impl Hangar {
     pub fn spawn_herdr(self: &Arc<Self>) {
         let h = Arc::clone(self);
         std::thread::spawn(move || loop {
+            // Once per opening, not on each pass: hooks the person takes out by hand stay out until then. At login
+            // Hangar can open before hc does, so it's tried until hc answers.
+            if HOOKS_DUE.load(Ordering::SeqCst) {
+                h.sync_hooks();
+            }
             h.herdr_tick();
             std::thread::sleep(TICK);
         });
     }
 
-    /// Types the noted session's resume line into the recovered terminal's shell. The note's pid becomes the terminal's
-    /// either way: a resume that fails leaves a shell whose note the next tick drops instead of typing again.
-    /// The terminal is looked at again under the lock: one no longer recovered was just restored by another caller.
-    fn restore_in(&self, bin: &str, seen: &Term) -> Result<(), String> {
-        let _one = RESTORING.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(t) = term(bin, &seen.addr).filter(Term::recovered) else { return Ok(()) };
-        let t = &t;
-        let id = t.noted_session().unwrap_or_default().to_string();
-        run(bin, &["label", &t.addr, &format!("{PID}={}", t.pid)], HC_WAIT);
-        // A session that started after the last scan isn't in the catalog yet.
-        // The scan's lock goes before resume_line takes it again: a guard kept to the end of one expression deadlocks.
-        let line = match self.resume_line(&id) {
-            Err(ApiError(404, _)) => {
-                let scanned = self.scan_all(&self.db()).map_err(ApiError::from);
-                scanned.and_then(|_| self.resume_line(&id))
-            }
-            r => r,
-        };
-        let (cwd, argv) = line.map_err(|ApiError(_, e)| e)?;
-        let line = shell_line(&t.fg_name, &cwd, &argv).ok_or_else(|| format!("unsupported shell {}", t.fg_name))?;
-        // The lookups above take a while: a program the person opened in that shell meanwhile (ssh, an editor, a
-        // password prompt) must not get the line.
-        if !term(bin, &t.addr).is_some_and(|n| n.pid == t.pid && n.at_prompt()) {
-            return Err("the shell is no longer at its prompt".into());
-        }
-        // Still a race: hc send holds the line while the person types a draft, then submits it to whatever runs by then,
-        // and hc has no send conditioned on the foreground. What it reached is checked after, so a line that went to
-        // another program is said, not reported as restored.
-        let o = run(bin, &["send", &t.addr, &line], Duration::from_secs(90));
-        if !o.ok {
-            return Err(o.err.trim().to_string());
-        }
-        self.landed(bin, &t.addr, t.pid, &id)
-    }
-
-    /// After session `id`'s resume line was sent into terminal `addr`'s shell (`shell` its pid): Ok once the session
-    /// runs in that terminal for a second, as claude running --resume with its id: in front, or under the terminal's
-    /// process (on Windows hc reports the shell in front even while claude runs), or noted as running there. The resume helper,
-    /// which takes the id too, is waited past: it can start and claude still fail. An error names the program that got
-    /// the line instead, or says the session didn't start. A program's name won't do: a claude or a node REPL the
-    /// person had just opened would take the line as its input. It tells a line that went elsewhere from one that
-    /// worked; it can't take it back.
-    fn landed(&self, bin: &str, addr: &str, shell: u32, id: &str) -> Result<(), String> {
-        let resumes = |args: &[String]| args.windows(2).any(|w| w[0] == "--resume" && w[1] == id);
-        let end = std::time::Instant::now() + Duration::from_secs(10);
-        // Since when the session has been seen up: it has to stay up a moment, as a claude that can't find the session
-        // starts and quits.
-        let mut since: Option<std::time::Instant> = None;
-        loop {
-            let now = term(bin, addr);
-            let running = self.live_sessions().remove(id).is_some_and(|l| claude_terminals(&[(id.to_string(), l.pid)], &[shell]).contains_key(&shell));
-            let in_front = now.as_ref().is_some_and(|n| n.fg_pid != Some(shell) && resumes(&n.fg_argv));
-            if running || in_front || (under_shell() && proc::descendant_args(shell).iter().any(|a| resumes(a))) {
-                if since.get_or_insert_with(std::time::Instant::now).elapsed() >= Duration::from_secs(1) {
-                    return Ok(());
-                }
-                std::thread::sleep(Duration::from_millis(250));
+    /// The session hooks follow the integration (docs/decisions.md): on, every account Hangar shows has them, as this
+    /// Hangar writes them (an earlier install's had SessionStart alone, or another path to the helper), and a hidden
+    /// one has none; off, none has them. With no hc answering nothing is written: there's no herdr to come back in.
+    /// Looked at when Hangar opens, and when the switch, the hc path or an account changes. An account already as it
+    /// should be is left alone: Claude Code writes the same settings.json. The first account that couldn't take them,
+    /// as its error (the others are still done; each is logged).
+    pub(crate) fn sync_hooks(&self) -> Option<ApiError> {
+        // One at a time, each reading the settings inside: a pass that read "on" must not write after one that read "off".
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let on = self.herdr_on();
+        let answers = on && self.hc().is_some_and(|bin| json_of(&bin, &["ls", "--json"]).is_some());
+        HOOKS_DUE.store(on && !answers, Ordering::SeqCst);
+        let hc = self.herdr_hc_path();
+        let accounts = self.accounts_in(&self.db()).unwrap_or_default();
+        let mut first = None;
+        for a in accounts {
+            let want = on && !a.hidden;
+            let due = if want { answers && !crate::hook::current(&a.dir, hc.as_deref()) } else { crate::hook::installed(&a.dir) };
+            if !due {
                 continue;
             }
-            since = None;
-            match now.as_ref().and_then(|n| n.fg_pid.map(|p| (p, n))) {
-                // The resume helper on its way to claude.
-                Some((p, n)) if p != shell && n.fg_argv.iter().any(|a| a == id) && std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(250)),
-                Some((p, n)) if p != shell && n.fg_argv.iter().any(|a| a == id) => return Err("the session didn't start in the terminal".into()),
-                Some((p, n)) if p != shell => return Err(format!("the line went to {}, not the shell", n.fg_name)),
-                // On Windows the program under the shell is the one that got it, if any.
-                _ if std::time::Instant::now() >= end => {
-                    let helper = under_shell() && proc::descendant_args(shell).iter().any(|a| a.iter().any(|w| w == id));
-                    return Err(match now.and_then(|n| n.child).filter(|_| !helper) {
-                        Some(c) => format!("the line went to {c}, not the shell"),
-                        None => "the session didn't start in the terminal".into(),
-                    })
-                }
-                _ => std::thread::sleep(Duration::from_millis(250)),
+            if let Err(e) = crate::hook::set(&a.dir, want, hc.as_deref()) {
+                eprintln!("hooks: {}: {}", a.dir.display(), e.1);
+                first.get_or_insert(e);
             }
         }
+        first
     }
 
     /// herdr is an opener: the integration is on and hc answers. What hc said is kept a few seconds: every Resume and
@@ -575,34 +449,20 @@ impl Hangar {
         Some(Ok(json!({ "focused": t.addr })))
     }
 
-    /// The recovered terminal noted for session `id`, restored; None when there is none.
-    pub(crate) fn herdr_resume(&self, id: &str) -> Option<ApiResult> {
-        let bin = self.hc()?;
-        let t = terminals(&bin)?.into_iter().find(|t| t.recovered() && t.noted_session() == Some(id))?;
-        Some(self.restore_in(&bin, &t).map(|_| json!({ "restored": t.addr })).map_err(|e| ApiError(500, e)))
-    }
-
-    /// GET /api/herdr: the settings, the hc they lead to, whether it answers (asked only with the integration on), the
-    /// sessions waiting in recovered terminals and whether Hangar is restoring them itself (docs/decisions.md):
-    /// restoring on its own is on (the tick takes them, at the latest one tick away), or a restore is under way.
+    /// GET /api/herdr: the settings, the hc they lead to, and whether it answers (asked only with the integration on).
     pub(crate) fn herdr_status(&self) -> Value {
         let (on, bin) = (self.herdr_on(), self.hc_bin());
-        let terms = bin.as_deref().filter(|_| on).and_then(terminals);
-        let restorable: Vec<Value> = terms.iter().flatten().filter(|t| t.recovered()).map(|t| json!({ "terminal": t.addr, "session": t.noted_session() })).collect();
-        let auto = self.herdr_auto();
-        let restoring = !restorable.is_empty() && (self.restoring_on_its_own() || RESTORING.try_lock().is_err());
-        json!({ "enabled": on, "auto": auto, "hcPath": self.herdr_meta(HC_PATH).unwrap_or_default(), "hc": bin,
-            "available": terms.is_some(), "restorable": restorable, "restoring": restoring })
+        let available = on && bin.as_deref().and_then(|b| json_of(b, &["ls", "--json"])).is_some();
+        json!({ "enabled": on, "hcPath": self.herdr_meta(HC_PATH).unwrap_or_default(), "hc": bin, "available": available })
     }
 
-    /// PATCH /api/herdr: { enabled?, auto?, hcPath? } ("" goes back to finding hc).
+    /// PATCH /api/herdr: { enabled?, hcPath? } ("" goes back to finding hc).
     pub(crate) fn set_herdr(&self, body: &Value) -> ApiResult {
-        let flag = |k: &str| match &body[k] {
-            Value::Null => Ok(None),
-            Value::Bool(b) => Ok(Some(if *b { "1" } else { "0" })),
-            _ => Err(ApiError(400, k.into())),
+        let on = match &body["enabled"] {
+            Value::Null => None,
+            Value::Bool(b) => Some(if *b { "1" } else { "0" }),
+            _ => return Err(ApiError(400, "enabled".into())),
         };
-        let (on, auto) = (flag("enabled")?, flag("auto")?);
         let path = match &body["hcPath"] {
             Value::Null => None,
             // A relative path (and "~", which nothing expands) would be looked up from wherever hc is called: the
@@ -614,70 +474,29 @@ impl Hangar {
         };
         {
             let db = self.db();
-            for (k, v) in [(ON, on.map(str::to_string)), (AUTO, auto.map(str::to_string)), (HC_PATH, path)] {
+            for (k, v) in [(ON, on.map(str::to_string)), (HC_PATH, path)] {
                 if let Some(v) = v {
                     db::set_meta(&db, k, &v)?;
                 }
             }
         }
-        // Off drops the notes now, not on the next tick (the lock above is released first: hc_bin reads meta), and the
-        // SessionStart hooks that would write them again.
+        // Off drops the notes now, not on the next tick (the lock above is released first: hc_bin reads meta).
         if on == Some("0") {
             FORGOTTEN.store(true, Ordering::SeqCst);
             self.herdr_forget();
         }
-        let hooked = || self.accounts_in(&self.db()).unwrap_or_default().into_iter().filter(|a| crate::hook::installed(&a.dir));
-        if on == Some("0") {
-            for a in hooked() {
-                crate::hook::set(&a.dir, false, None)?;
-            }
-        } else if body["hcPath"].is_string() {
-            // The hooks call the hc set here.
-            let hc = self.herdr_hc_path();
-            for a in hooked() {
-                crate::hook::set(&a.dir, true, hc.as_deref())?;
-            }
+        // The accounts' hooks follow at once: on or off, and the hc they call. The setting stays either way; an
+        // account that couldn't take them is said, and tried again when Hangar next opens.
+        match self.sync_hooks() {
+            Some(e) => Err(e),
+            None => Ok(json!({ "ok": true })),
         }
-        Ok(json!({ "ok": true }))
-    }
-
-    /// POST /api/restore-herdr: every recovered terminal, now.
-    pub(crate) fn herdr_restore_all(&self) -> ApiResult {
-        if !self.herdr_on() {
-            return Err(ApiError(409, "herdr_off".into()));
-        }
-        let bin = self.hc().ok_or_else(|| ApiError(409, "no_hc".into()))?;
-        let terms = terminals(&bin).ok_or_else(|| ApiError(409, "no_hc".into()))?;
-        let (mut restored, mut failed) = (vec![], vec![]);
-        for t in terms.iter().filter(|t| t.recovered()) {
-            match self.restore_in(&bin, t) {
-                Ok(()) => restored.push(json!({ "terminal": t.addr, "session": t.noted_session() })),
-                Err(e) => failed.push(json!({ "terminal": t.addr, "session": t.noted_session(), "error": e })),
-            }
-        }
-        Ok(json!({ "restored": restored, "failed": failed }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn term(pid: u32, fg: u32, labels: &[(&str, &str)]) -> Term {
-        Term { addr: "t1".into(), pid, fg_pid: Some(fg), fg_name: "zsh".into(), fg_argv: vec!["zsh".into()], child: None, labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
-    }
-
-    #[test]
-    fn recovered_only_with_a_new_pid_at_the_prompt() {
-        let id = "0b0e7c1a-1111-4222-8333-944445555666";
-        assert!(term(20, 20, &[(SESSION, id), (PID, "10")]).recovered());
-        assert!(!term(10, 10, &[(SESSION, id), (PID, "10")]).recovered(), "claude exited; same terminal program");
-        let busy = Term { child: Some("ssh.exe".into()), ..term(20, 20, &[(SESSION, id), (PID, "10")]) };
-        assert!(!busy.recovered(), "the shell in front but a program running under it (hc on Windows)");
-        assert!(!term(20, 21, &[(SESSION, id), (PID, "10")]).recovered(), "something else runs in the new shell");
-        assert!(!term(20, 20, &[(PID, "10")]).recovered());
-        assert!(!term(20, 20, &[(SESSION, ""), (PID, "10")]).recovered());
-    }
 
     #[test]
     fn a_pane_is_found_in_any_tab_of_any_space_by_its_whole_address() {
@@ -686,16 +505,5 @@ mod tests {
         assert!(has_pane(&spaces, "t42"));
         assert!(!has_pane(&spaces, "t4"));
         assert!(!has_pane(&[], "t1"));
-    }
-
-    #[test]
-    fn shell_lines() {
-        let argv = vec!["/A/hangar-resume".to_string(), "id".to_string(), "--config".to_string(), "/h/.claude-x".to_string()];
-        assert_eq!(shell_line("zsh", "/w/it's", &argv).unwrap(), r"cd '/w/it'\''s' && '/A/hangar-resume' 'id' '--config' '/h/.claude-x'");
-        assert_eq!(shell_line("-zsh", "/w", &argv[..2]).unwrap(), "cd '/w' && '/A/hangar-resume' 'id'");
-        assert_eq!(shell_line(r"C:\x\pwsh.exe", r"C:\it's", &argv[..2]).unwrap(), r"Set-Location -LiteralPath 'C:\it''s'; & '/A/hangar-resume' 'id'");
-        assert_eq!(shell_line("pwsh", "C:\\a\u{2018}b\u{2019}c\u{201A}d\u{201B}e", &argv[..1]).unwrap(),
-            "Set-Location -LiteralPath 'C:\\a\u{2018}\u{2018}b\u{2019}\u{2019}c\u{201A}\u{201A}d\u{201B}\u{201B}e'; & '/A/hangar-resume'");
-        assert!(shell_line("fish", "/w", &argv).is_none());
     }
 }

@@ -337,9 +337,11 @@ describe("the running app does what it is told", () => {
     await a.ok("suggestion", "dismiss", no.id);
     const [y, n] = [await a.session(yes.id), await a.session(no.id)];
     assert.deepEqual([y.status, y.doneBy, n.status, n.suggestion], ["done", "suggestion", "todo", null]);
-    await a.ok("detection", "set", "--account", a.w.claude);
+    // The login done detection sends prompts under, and spends: only with the person's yes.
+    assert.equal((await a.cli(["detection", "set", "--account", a.w.claude])).code, 3);
+    await a.ok("detection", "set", "--account", a.w.claude, "--yes");
     assert.equal((await a.ok("detection", "status")).account, a.w.claude);
-    await a.ok("detection", "set", "--account", "own");
+    await a.ok("detection", "set", "--account", "own", "--yes");
     assert.equal((await a.ok("detection", "status")).account, "own");
   });
 
@@ -347,16 +349,18 @@ describe("the running app does what it is told", () => {
     const extra = addAccount(a.w, "extra", { scanned: false });
     const get = async () => (await a.ok("account", "list")).find((x) => x.dir === extra);
     assert.equal(await get(), undefined);
-    assert.deepEqual(await a.ok("account", "add", extra), { dir: extra });
+    // Hangar would read, resume under and write to that folder: only with the person's yes.
+    assert.equal((await a.cli(["account", "add", extra])).code, 3);
+    assert.equal(await get(), undefined);
+    assert.deepEqual(await a.ok("account", "add", extra, "--yes"), { dir: extra });
     await a.ok("account", "set", extra, "--name", "Side work", "--color", "#112233", "--hidden", "on");
     assert.deepEqual((({ name, color, hidden }) => ({ name, color, hidden }))(await get()), { name: "Side work", color: "#112233", hidden: true });
     await a.ok("account", "set", extra, "--cleanup-days", "90", "--hidden", "off", "--yes");
     assert.deepEqual([(await get()).cleanupDays, (await get()).hidden], [90, false]);
     await a.ok("account", "set", extra, "--cleanup-days", "default", "--yes");
     assert.equal((await get()).cleanupSet, false);
-    await a.ok("account", "set", extra, "--session-start-hook", "on");
-    assert.equal((await get()).sessionStartHook, true);
-    await a.ok("account", "set", extra, "--session-start-hook", "off");
+    // The hooks follow herdr's switch, not an account's own.
+    assert.equal((await a.cli(["account", "set", extra, "--session-start-hook", "on", "--yes"])).code, 2);
     assert.equal((await a.cli(["account", "remove", extra])).code, 3);
     assert.deepEqual(await a.ok("account", "remove", extra, "--yes"), { removed: true });
     assert.equal(await get(), undefined);
@@ -382,36 +386,26 @@ describe("the running app does what it is told", () => {
     assert.deepEqual([hostname(m.name), m.os], [hostname(), DARWIN ? "macos" : "windows"]);
   });
 
-  test("herdr: its settings, and restoring what its terminals lost, by command and by the app's flag", async () => {
-    const lost = () => fs.writeFileSync(a.hc, JSON.stringify([{ address: "t1", pid: 4242, fg: 4242, fgName: WIN32 ? "pwsh.exe" : "zsh", labels: { "hangar.session": s.id, "hangar.pid": "1" } }]));
-    await a.ok("herdr", "set", "--auto", "off");
-    lost();
+  // Sessions come back through hc itself (core/src/osc7577.rs): nothing to restore by command, and nothing typed.
+  test("herdr: its settings by command; nothing restores or types into a terminal", async () => {
+    fs.writeFileSync(a.hc, JSON.stringify([{ address: "t1", pid: 4242, fg: 4242, labels: { "hangar.session": s.id, "hangar.pid": "1" } }]));
     const st = await a.ok("herdr", "status");
-    assert.deepEqual([st.enabled, st.auto, st.restorable], [true, false, [{ terminal: "t1", session: s.id }]]);
-    assert.deepEqual(await a.ok("herdr", "restore"), { restored: [{ terminal: "t1", session: s.id }], failed: [] });
-    assert.equal(calls(a.w, "hc").filter((c) => c.args[0] === "send").length, 1);
-    lost();
-    const flag = await a.flag(["--restore"]);
-    assert.deepEqual([flag.code, flag.out], [0, `restored: t1 ${s.id}\n`]);
-    // One that couldn't be: said, and in the exit code.
-    const broken = () => fs.writeFileSync(a.hc, JSON.stringify([{ address: "t1", pid: 4242, fg: 4242, fgName: "fish", labels: { "hangar.session": s.id, "hangar.pid": "1" } }]));
-    broken();
-    const r = await a.cli(["herdr", "restore"]);
-    assert.equal(r.code, 1);
-    assert.equal(JSON.parse(r.out).failed[0].terminal, "t1");
-    broken();
-    const plain = await a.flag(["--restore"]);
-    assert.deepEqual([plain.code, plain.out.startsWith(`failed: t1 ${s.id} (`)], [1, true], plain.out);
+    assert.deepEqual(Object.keys(st).sort(), ["available", "enabled", "hc", "hcPath"]);
+    assert.equal((await a.cli(["herdr", "restore"])).code, 2, "no such command");
+    assert.equal((await a.cli(["herdr", "set", "--auto", "on"])).code, 2, "nor the setting");
     assert.equal((await a.cli(["herdr", "set", "--enabled", "off"])).code, 3);
     await a.ok("herdr", "set", "--enabled", "off", "--yes");
     assert.equal((await a.ok("herdr", "status")).enabled, false);
-    const off = await a.cli(["herdr", "restore"]);
-    assert.deepEqual([off.code, off.err], [1, "hangar: herdr_off\n"]);
-    await a.ok("herdr", "set", "--enabled", "on", "--auto", "on");
+    // On puts the session hooks in every account: also with the person's yes.
+    assert.equal((await a.cli(["herdr", "set", "--enabled", "on"])).code, 3);
+    await a.ok("herdr", "set", "--enabled", "on", "--yes");
+    // The hc Hangar and the hooks run: only with the person's yes.
     const hc = path.join(BIN, "hc.js");
-    await a.ok("herdr", "set", "--hc-path", hc);
-    assert.deepEqual((({ enabled, auto, hcPath }) => ({ enabled, auto, hcPath }))(await a.ok("herdr", "status")), { enabled: true, auto: true, hcPath: hc });
-    await a.ok("herdr", "set", "--hc-path", "", "--auto", "off");
+    assert.equal((await a.cli(["herdr", "set", "--hc-path", hc])).code, 3);
+    await a.ok("herdr", "set", "--hc-path", hc, "--yes");
+    assert.deepEqual((({ enabled, hcPath }) => ({ enabled, hcPath }))(await a.ok("herdr", "status")), { enabled: true, hcPath: hc });
+    await a.ok("herdr", "set", "--hc-path", "", "--yes");
+    assert.equal(calls(a.w, "hc").filter((c) => c.args[0] === "send" || c.args[0] === "keys").length, 0);
     fs.writeFileSync(a.hc, "[]");
   });
 

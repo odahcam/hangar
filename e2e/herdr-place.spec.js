@@ -24,11 +24,11 @@ test.afterEach(async () => { await srv?.stop(); srv = null; if (w) cleanup(w); w
 
 // herdr as the default opener; its places and window as `st` says; every resume recorded.
 async function standIn(page, state = {}) {
-  st = { app: true, window: true, spaces: SPACES, suggested: "spB", restorable: [], windowOpens: true, ...state };
+  st = { app: true, window: true, spaces: SPACES, suggested: "spB", windowOpens: true, ...state };
   resumes = [];
   await srv.intercept(page, ({ method, path, body }) => {
     if (path === "/api/openers") return { json: OPENERS };
-    if (path === "/api/herdr") return { json: { enabled: true, auto: true, hcPath: "", hc: "hc", available: true, restorable: st.restorable } };
+    if (path === "/api/herdr") return { json: { enabled: true, hcPath: "", hc: "hc", available: true } };
     if (path.startsWith("/api/herdr-places/")) return { json: st.app && st.window ? { app: true, window: true, spaces: st.spaces, suggested: st.suggested } : { app: st.app, window: false, spaces: [] } };
     if (path === "/api/herdr-window") { if (!st.windowOpens) return { status: 504, json: { error: "herdr_window" } }; st.window = true; return { json: { window: true } }; }
     if (path.startsWith("/api/resume/")) { resumes.push(body); return { json: { opened: true } }; }
@@ -136,18 +136,11 @@ test("with no space of this machine, a new space is picked", async ({ page }) =>
   await expect(dialog(page).getByRole("radio", { name: "New space" })).toBeChecked();
 });
 
-test("another terminal asks nothing; a session going back into the herdr terminal that lost it neither", async ({ page }) => {
-  await standIn(page, { restorable: [] });
+test("another terminal asks nothing", async ({ page }) => {
+  await standIn(page, {});
   page = await open(page);
   await page.locator("#resumeMore").click();
   await page.getByRole("menuitem", { name: "zsh · Terminal" }).click();
   await expect.poll(() => resumes).toEqual([{ opener: "zsh:terminal" }]);
-  await expect(dialog(page)).toHaveCount(0);
-  st.restorable = [{ terminal: "t4", session: id }];
-  await again(page);
-  await expect(page.locator("#restoreHerdr")).toBeVisible();
-  await page.locator("#resumeBtn").click();
-  await expect.poll(() => resumes.length).toBe(2);
-  expect(resumes[1]).toBe(null);
   await expect(dialog(page)).toHaveCount(0);
 });
