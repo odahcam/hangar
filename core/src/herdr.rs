@@ -23,6 +23,8 @@ const HC_PATH: &str = "herdr_hc";
 
 /// The notes were dropped since the integration went off; the tick drops them once, then leaves hc alone.
 static FORGOTTEN: AtomicBool = AtomicBool::new(false);
+/// The accounts' hooks are still to be looked at: Hangar just opened, or hc didn't answer the last time.
+static HOOKS_DUE: AtomicBool = AtomicBool::new(true);
 
 pub(crate) struct Term {
     pub addr: String,
@@ -214,25 +216,39 @@ impl Hangar {
     pub fn spawn_herdr(self: &Arc<Self>) {
         let h = Arc::clone(self);
         std::thread::spawn(move || loop {
-            h.sync_hooks();
+            // Once per opening, not on each pass: hooks the person takes out by hand stay out until then. At login
+            // Hangar can open before hc does, so it's tried until hc answers.
+            if HOOKS_DUE.load(Ordering::SeqCst) {
+                h.sync_hooks();
+            }
             h.herdr_tick();
             std::thread::sleep(TICK);
         });
     }
 
-    /// The session hooks follow the integration (docs/decisions.md): on, every account has them, as this Hangar writes
-    /// them (an earlier install's had SessionStart alone, or another path to the helper; an account Claude Code made
-    /// later gets them on the next pass); off, none has them. An account already as it should be is left alone: Claude
-    /// Code writes the same settings.json. The first account that couldn't take them, as its error (the others are
-    /// still done; each is logged, and tried again on the next pass).
+    /// The session hooks follow the integration (docs/decisions.md): on, every account Hangar shows has them, as this
+    /// Hangar writes them (an earlier install's had SessionStart alone, or another path to the helper), and a hidden
+    /// one has none; off, none has them. With no hc answering nothing is written: there's no herdr to come back in.
+    /// Looked at when Hangar opens, and when the switch, the hc path or an account changes. An account already as it
+    /// should be is left alone: Claude Code writes the same settings.json. The first account that couldn't take them,
+    /// as its error (the others are still done; each is logged).
     pub(crate) fn sync_hooks(&self) -> Option<ApiError> {
+        // One at a time, each reading the settings inside: a pass that read "on" must not write after one that read "off".
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let on = self.herdr_on();
+        let answers = on && self.hc().is_some_and(|bin| json_of(&bin, &["ls", "--json"]).is_some());
+        HOOKS_DUE.store(on && !answers, Ordering::SeqCst);
         let hc = self.herdr_hc_path();
         let accounts = self.accounts_in(&self.db()).unwrap_or_default();
-        let due = |dir: &Path| if on { !crate::hook::current(dir, hc.as_deref()) } else { crate::hook::installed(dir) };
         let mut first = None;
-        for a in accounts.into_iter().filter(|a| due(&a.dir)) {
-            if let Err(e) = crate::hook::set(&a.dir, on, hc.as_deref()) {
+        for a in accounts {
+            let want = on && !a.hidden;
+            let due = if want { answers && !crate::hook::current(&a.dir, hc.as_deref()) } else { crate::hook::installed(&a.dir) };
+            if !due {
+                continue;
+            }
+            if let Err(e) = crate::hook::set(&a.dir, want, hc.as_deref()) {
                 eprintln!("hooks: {}: {}", a.dir.display(), e.1);
                 first.get_or_insert(e);
             }
@@ -461,7 +477,7 @@ impl Hangar {
             self.herdr_forget();
         }
         // The accounts' hooks follow at once: on or off, and the hc they call. The setting stays either way; an
-        // account that couldn't take them is said, and tried again on the next pass.
+        // account that couldn't take them is said, and tried again when Hangar next opens.
         match self.sync_hooks() {
             Some(e) => Err(e),
             None => Ok(json!({ "ok": true })),

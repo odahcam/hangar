@@ -3,14 +3,17 @@
 const { test, expect } = require("@playwright/test");
 const fs = require("node:fs");
 const path = require("node:path");
-const { makeWorld, addSession, cleanup } = require("../test/helpers");
+const { BIN, makeWorld, addSession, cleanup } = require("../test/helpers");
 const { launch } = require("./target");
 
 let w, srv;
 test.beforeEach(async () => {
   w = makeWorld();
   addSession(w, { cwd: "/w/acme/api", agentName: "Rate limiter", turns: [{ user: "add buckets" }] });
-  srv = await launch(w);
+  // The hooks go in only where hc answers.
+  const hc = path.join(w.root, "hc.json");
+  fs.writeFileSync(hc, "[]");
+  srv = await launch(w, { HANGAR_HC: path.join(BIN, "hc.js"), FAKE_HC: hc });
 });
 test.afterEach(async () => { await srv?.stop(); srv = null; if (w) cleanup(w); w = null; });
 
@@ -55,12 +58,18 @@ const hookIn = () => {
 test("herdr's switch puts the session hooks in every account and takes them out; it says so", async ({ page }) => {
   page = await srv.open(page);
   await page.locator("#settingsBtn").click();
-  await expect(page.locator("#herdrHooks")).toHaveText("On, Hangar puts its session hooks in every account's settings.json: after a restart, herdr brings each Claude session back in its own terminal.");
+  await expect(page.locator("#herdrHooks")).toHaveText("On, Hangar puts its session hooks in the settings.json of every account that isn't hidden: after a restart, herdr brings each Claude session back in its own terminal.");
   await expect(page.getByRole("checkbox", { name: /hook/i })).toHaveCount(0);
+  // The panel is drawn again from the reloaded settings after each change: #herdrHc shows only with herdr on, and until
+  // it follows, the box may still show the state before the click.
+  const hc = page.locator("#herdrHc");
+  await expect(hc).toBeVisible();
   await page.locator("#herdrOn").uncheck();
   await expect.poll(hookIn).toBe(false);
+  await expect(hc).toBeHidden();
   await page.locator("#herdrOn").check();
   await expect.poll(hookIn).toBe(true);
+  await expect(hc).toBeVisible();
   await page.locator("#herdrOn").uncheck();
   await expect.poll(hookIn).toBe(false);
 });
@@ -69,7 +78,7 @@ test("a settings.json the hooks can't go into is said, and left as it is", async
   page = await srv.open(page);
   await page.locator("#settingsBtn").click();
   await page.locator("#herdrOn").uncheck();
-  await expect(page.locator("#herdrOn")).not.toBeChecked();
+  await expect(page.locator("#herdrHc")).toBeHidden();
   fs.writeFileSync(settingsOf(), "{ not json");
   await page.locator("#herdrOn").check();
   await expect(page.locator("#toast .error")).toContainText("settings.json isn't valid JSON");

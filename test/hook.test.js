@@ -17,7 +17,7 @@ const HC = path.join(BIN, "hc.js");
 const settingsFile = () => path.join(w.claude, "settings.json");
 const settings = () => JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
 const hookOn = async () => (await srv.api("GET", "/api/accounts")).json.find((a) => a.dir === w.claude).sessionStartHook;
-// The hooks follow the herdr integration (docs/decisions.md): on, every account has them; off, none.
+// The hooks follow the herdr integration (docs/decisions.md): on, every account that isn't hidden has them; off, none.
 const setHerdr = (enabled) => srv.api("PATCH", "/api/herdr", { enabled });
 const ours = () => (settings().hooks?.SessionStart ?? []).flatMap((g) => g.hooks).filter((h) => h.command.includes("--session-start"));
 const ends = () => (settings().hooks?.SessionEnd ?? []).flatMap((g) => g.hooks).filter((h) => h.command.includes("--session-end"));
@@ -54,6 +54,58 @@ test("an account added later gets the hooks at once", async () => {
   assert.deepEqual((await srv.api("POST", "/api/accounts", { dir: extra })).json, { dir: extra });
   const hooks = JSON.parse(fs.readFileSync(path.join(extra, "settings.json"), "utf8")).hooks;
   assert.ok(hooks.SessionStart[0].hooks[0].command.includes("--session-start") && hooks.SessionEnd[0].hooks[0].command.includes("--session-end"));
+  // Taken off Hangar, it's left without them.
+  assert.deepEqual((await srv.api("DELETE", "/api/account", { dir: extra })).json, { removed: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(extra, "settings.json"), "utf8")), {});
+});
+
+test("a hidden account has no hooks: hiding takes them out, herdr's switch and a new opening leave it alone, showing puts them back", async () => {
+  fs.writeFileSync(settingsFile(), JSON.stringify({ model: "opus" }));
+  const hide = (hidden) => srv.api("PATCH", "/api/account", { dir: w.claude, hidden });
+  srv = await start();
+  await waitFor(hooked);
+  assert.deepEqual((await hide(true)).json, { ok: true });
+  assert.deepEqual(settings(), { model: "opus" });
+  await setHerdr(false);
+  await setHerdr(true);
+  assert.deepEqual(settings(), { model: "opus" });
+  await srv.stop(); srv = null;
+  srv = await start();
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual(settings(), { model: "opus" });
+  assert.deepEqual((await hide(false)).json, { ok: true });
+  assert.ok(hooked());
+  // "Hide" in Settings goes through DELETE for an account Hangar found on its own.
+  assert.deepEqual((await srv.api("DELETE", "/api/account", { dir: w.claude })).json, { hidden: true });
+  assert.deepEqual(settings(), { model: "opus" });
+});
+
+// Hangar looks at the hooks when it opens and when a setting changes, not on each 15 s pass.
+test("hooks taken out by hand stay out while Hangar is open, and come back when it opens again", async () => {
+  srv = await start();
+  await waitFor(hooked);
+  fs.writeFileSync(settingsFile(), JSON.stringify({ model: "opus" }));
+  await new Promise((r) => setTimeout(r, 17000));
+  assert.deepEqual(settings(), { model: "opus" });
+  await srv.stop(); srv = null;
+  srv = await start();
+  await waitFor(hooked);
+});
+
+// No herdr on the machine, or not up yet at login: nothing is written until hc answers.
+test("with no hc answering no hooks are written, whatever the switch; they go in once it answers", async () => {
+  fs.writeFileSync(settingsFile(), JSON.stringify({ model: "opus" }));
+  fs.writeFileSync(hcFile, "not json"); // the fake hc fails on it
+  srv = await start();
+  assert.deepEqual((await setHerdr(true)).json, { ok: true });
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual(settings(), { model: "opus" });
+  fs.writeFileSync(hcFile, "[]");
+  await waitFor(hooked, { timeout: 25000 });
+  // Gone again, off still takes them out.
+  fs.writeFileSync(hcFile, "not json");
+  await setHerdr(false);
+  assert.deepEqual(settings(), { model: "opus" });
 });
 
 // The SessionStart hook tells the terminal how to bring the session back (OSC 7577); SessionEnd clears it when the

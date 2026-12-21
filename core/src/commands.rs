@@ -247,8 +247,8 @@ pub(crate) const COMMANDS: &[Command] = &[
     ]),
     cmd("herdr status", Api("GET", "herdr"), "The herdr integration: its settings and whether hc answers", &[]),
     cmd("herdr set", Api("PATCH", "herdr"), "Changes the herdr integration", &[
-        field("--enabled", Kind::OnOff, "enabled", "the integration, and with it every account's session hooks")
-            .confirm(None, "on puts Hangar's session hooks in every account's settings.json, which Claude Code runs at each session's start and end; off takes them out, and sessions no longer come back in their herdr terminal after a restart"),
+        field("--enabled", Kind::OnOff, "enabled", "the integration, and with it the session hooks of every account that isn't hidden")
+            .confirm(None, "on puts Hangar's session hooks in the settings.json of every account that isn't hidden, which Claude Code runs at each session's start and end; off takes them out, and sessions no longer come back in their herdr terminal after a restart"),
         field("--hc-path", Kind::Text, "hcPath", "the hc to call (\"\" goes back to finding it)")
             .confirm(None, "Hangar and the accounts' session hooks run the hc at this path"),
     ]),

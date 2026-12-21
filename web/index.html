@@ -1303,7 +1303,7 @@ function herdrSettings() {
   path.onchange = () => save({ hcPath: path.value }, path);
   return panel(t("pHerdr"), t("pHerdrSub"), [
     el("label", { class: "btn" }, [on, " " + t("herdrOn")]),
-    // On, every account gets the session hooks, through which hc brings its sessions back (docs/decisions.md).
+    // On, every account that isn't hidden gets the session hooks, through which hc brings its sessions back (docs/decisions.md).
     el("div", { id: "herdrHooks", class: "meta", text: t("herdrHooks") }),
     el("label", { class: "transfer" }, [t("herdrPath") + " ", path]),
     herdr.enabled ? el("div", { id: "herdrHc", class: herdr.available ? "meta" : "meta warn",
