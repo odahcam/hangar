@@ -13,7 +13,7 @@ const LOG_KEEP: i64 = 500;
 const PATH_MAX: usize = 120;
 
 /// (method, action) a paired device may call; actions with an id take a session id, checked by the router.
-const ALLOWED: &[(&str, &str)] = &[
+pub(crate) const ALLOWED: &[(&str, &str)] = &[
     ("GET", "sessions"),
     ("GET", "accounts"),
     ("GET", "machine"),
@@ -22,16 +22,19 @@ const ALLOWED: &[(&str, &str)] = &[
     ("POST", "resume"),
     ("POST", "close"),
     ("POST", "dismiss-suggestion"),
-    // Resume and herdr on that machine, from another (docs/decisions.md): its openers and herdr status are read,
-    // its recovered terminals restored; their settings stay local.
+    // Resume and herdr on that machine, from another (docs/decisions.md): its openers and herdr status are read; their
+    // settings stay local.
     ("GET", "openers"),
     ("GET", "herdr"),
-    ("POST", "restore-herdr"),
     // Where Resume opens a session in that machine's herdr, chosen from another (docs/decisions.md): its spaces and
     // tabs listed, its window opened.
     ("GET", "herdr-places"),
     ("POST", "herdr-window"),
 ];
+
+pub(crate) fn allowed(method: &str, action: &str) -> bool {
+    ALLOWED.contains(&(method, action))
+}
 
 impl Hangar {
     /// The API as a paired device sees it. `device` is the caller's device key, already authenticated by the
@@ -40,11 +43,11 @@ impl Hangar {
         let reply = match self.remote_allowed(method, path) {
             Ok(()) => {
                 let mut r = self.handle(method, path, body);
-                // A paired device sees whether herdr is there and what it lost, not this machine's paths.
+                // A paired device sees whether herdr is there, not this machine's paths.
                 // Told by the same action as ALLOWED and the router (the first segment): /api/herdr/x answers the same.
                 let action = path.strip_prefix("/api/").map(|p| p.split('/').next().unwrap_or(""));
                 if method == "GET" && action == Some("herdr") && r.status < 400 {
-                    r.body = json!({ "enabled": r.body["enabled"], "available": r.body["available"], "restorable": r.body["restorable"], "restoring": r.body["restoring"] });
+                    r.body = json!({ "enabled": r.body["enabled"], "available": r.body["available"] });
                 }
                 r
             }
@@ -62,7 +65,7 @@ impl Hangar {
         }
         let action = path.strip_prefix("/api/").map(|p| p.split('/').next().unwrap_or(""));
         match action {
-            Some(a) if ALLOWED.contains(&(method, a)) => Ok(()),
+            Some(a) if allowed(method, a) => Ok(()),
             _ => Err(ApiError(403, "remote_forbidden".into())),
         }
     }

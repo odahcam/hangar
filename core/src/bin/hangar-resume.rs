@@ -2,6 +2,7 @@
 // session under its account (see core/src/resume.rs). On Unix it becomes claude; on Windows it waits for claude in
 // the same console and hands back its exit code.
 // hangar-resume --session-start [--hc <path>]: run by an account's SessionStart hook (see core/src/hook.rs).
+// hangar-resume --session-end: run by its SessionEnd hook.
 use hangar_core::resume;
 
 fn main() {
@@ -11,6 +12,10 @@ fn main() {
         match a.as_str() {
             "--config" => config = Some(args.next().unwrap_or_else(|| usage())),
             "--session-start" => hook = true,
+            "--session-end" => {
+                hangar_core::hook::session_end();
+                return;
+            }
             "--hc" => hc = Some(args.next().unwrap_or_default()),
             _ if id.is_none() => id = Some(a),
             _ => usage(),

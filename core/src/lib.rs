@@ -8,11 +8,13 @@ mod accounts;
 mod classify;
 pub mod cli;
 pub mod cloud;
+pub mod commands;
 mod db;
 mod herdr;
 pub mod hook;
 mod insights;
 mod open;
+mod osc7577;
 pub mod platform;
 mod proc;
 mod remote;
@@ -105,9 +107,6 @@ pub struct Hangar {
     platform: &'static dyn platform::Platform,
     /// Remote control over the internet, once the app starts it (start_cloud); the test server leaves it off.
     cloud: std::sync::OnceLock<Arc<cloud::service::Cloud>>,
-    /// Until when herdr's recovered terminals are restored on their own whatever Settings say: Hangar started by the
-    /// login item, right after the computer starts (see herdr::Hangar::restore_after_login).
-    pub(crate) login_restore: Mutex<Option<std::time::Instant>>,
 }
 
 /// Done detection runs, as ms timestamps: the last one's start and end, and when the background thread runs next.
@@ -143,7 +142,7 @@ impl Hangar {
         std::fs::create_dir_all(&backup_dir).map_err(|e| format!("{}: {e}", backup_dir.display()))?;
         let db = db::open(&cfg.data_dir.join("state.db")).map_err(|e| e.to_string())?;
         let h = Arc::new(Hangar { claude_dirs: cfg.claude_dirs, discover: cfg.discover, backup_dir, timing: (cfg.classify_start, cfg.classify_every), db: Mutex::new(db), classifying: AtomicBool::new(false),
-            runs: Mutex::default(), wake: (Mutex::new(false), Condvar::new()), platform: platform::current(), cloud: std::sync::OnceLock::new(), login_restore: Mutex::new(None) });
+            runs: Mutex::default(), wake: (Mutex::new(false), Condvar::new()), platform: platform::current(), cloud: std::sync::OnceLock::new() });
         {
             let db = h.db();
             h.scan_all(&db).and_then(|_| h.seed_done(&db)).and_then(|_| h.scan_all(&db)).map_err(|e| e.to_string())?;
@@ -377,10 +376,16 @@ impl Hangar {
 
     /// The whole API. `path` has no query string; `body` is the raw request body ("" for none).
     pub fn handle(&self, method: &str, path: &str, body: &str) -> Reply {
-        match self.route(method, path, body) {
+        let reply = match self.route(method, path, body) {
             Ok(body) => Reply { status: 200, body },
             Err(ApiError(status, error)) => Reply { status, body: json!({ "error": error }) },
+        };
+        // While developing (and in every test), a route or field the command line can't reach doesn't work at all.
+        #[cfg(debug_assertions)]
+        if let Some(error) = commands::uncovered(method, path, body, reply.status < 400) {
+            return Reply { status: 500, body: json!({ "error": error }) };
         }
+        reply
     }
 
     fn route(&self, method: &str, path: &str, body: &str) -> ApiResult {
@@ -404,7 +409,6 @@ impl Hangar {
             ("PATCH", "herdr") => return self.set_herdr(&parse()?),
             ("GET", "openers") => return Ok(self.openers_status()),
             ("PATCH", "openers") => return self.set_opener(&parse()?),
-            ("POST", "restore-herdr") => return self.herdr_restore_all(),
             ("POST", "herdr-window") => return self.herdr_window(),
             ("POST", "classify") => return Ok(self.run_now()),
             ("GET", "classifier") => return Ok(self.classifier_schedule()),

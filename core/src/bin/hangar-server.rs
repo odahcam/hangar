@@ -158,12 +158,8 @@ fn main() {
         std::process::exit(1);
     });
     hangar.spawn_background();
-    // herdr restore types into the user's terminals: only when asked for by name, never beside the app by accident.
+    // herdr's notes are written on the user's terminals: only with an hc named, never beside the app by accident.
     if std::env::var_os("HANGAR_HC").is_some() {
-        // The suites stand in for a start from the login item (the app's --hidden) with this.
-        if cfg!(debug_assertions) && std::env::var_os("HANGAR_TEST_LOGIN").is_some() {
-            hangar.restore_after_login();
-        }
         hangar.spawn_herdr();
     }
     // The cloud suites point it at a local relay and identity stand-in (see cloud/link.rs, oauth.rs).

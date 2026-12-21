@@ -62,6 +62,10 @@ Resume opens the session in a new [Windows Terminal](https://aka.ms/terminal) ta
 
 <img src="docs/images/insights.png" alt="Insights: prompts per day, new vs. done per week, longest sessions">
 
+## Command line
+
+Everything Hangar does can be done from a command line too, with `hangar-cli`, which comes with the app (`/Applications/Hangar.app/Contents/MacOS/hangar-cli`, `%LOCALAPPDATA%\Hangar\hangar-cli.exe`). `hangar-cli help` lists the commands. Answers are JSON, and whatever can't be undone asks for `--yes`.
+
 ## Data and privacy
 
 - Everything stays on your computer. State, notes and transcript backups live in `~/Library/Application Support/Hangar/` on macOS and `%APPDATA%\Hangar\` on Windows. Hangar opens no network port.
@@ -98,6 +102,7 @@ npm start          # only the core over HTTP; open the URL it prints in a browse
 npm test              # the core: scanning, state, terminal actions, done detection, insights, i18n, repo hygiene
 npm run test:e2e      # the UI in Chrome, against the core over HTTP
 npm run test:desktop  # the same UI specs, driving the real desktop app (Windows: WebView2 speaks the DevTools protocol)
+npm run test:cli      # hangar-cli, talking to the real desktop app
 npm run test:build    # builds the release app and checks the bundle, signature, and that it starts on its own
 ```
 

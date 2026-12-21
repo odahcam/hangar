@@ -31,6 +31,23 @@ test("the resume helper ships beside the app's executable and refuses anything b
   assert.equal(status, 2);
 });
 
+// The command line (core/src/cli.rs) ships beside the app too, and starts the packaged app when it's closed.
+test("hangar-cli ships beside the app's executable and reaches it", () => {
+  const cw = makeWorld();
+  try {
+    const s = addSession(cw, { turns: [{ user: "hi" }] });
+    const env = { ...process.env, HANGAR_INSTANCE: "build" + path.basename(cw.root).replace(/[^A-Za-z0-9]/g, ""), HANGAR_CLAUDE_DIR: cw.claude, HANGAR_DATA_DIR: cw.data,
+      HANGAR_WEBVIEW_DATA: path.join(cw.root, "webview"), HANGAR_WINDOW_OFFSCREEN: "1", HANGAR_CLASSIFY_START_MS: "3600000", HANGAR_HC: "", HANGAR_HERDR_APP: "" };
+    const cli = (...args) => sh(path.join(path.dirname(EXE), "hangar-cli" + (WIN32 ? ".exe" : "")), args, { env });
+    assert.match(cli("help"), /session list/);
+    assert.deepEqual(JSON.parse(cli("session", "list", "--fields", "id")), [{ id: s.id }]);
+    assert.equal(JSON.parse(cli("app", "status")).version, require("../package.json").version);
+    assert.deepEqual(JSON.parse(cli("app", "quit")), { ok: true });
+  } finally {
+    cleanup(cw);
+  }
+});
+
 test("the macOS bundle has the executable, icon and Info.plist", { skip: !DARWIN }, () => {
   for (const p of ["Contents/MacOS/Hangar", "Contents/Resources/icon.icns", "Contents/Info.plist"]) {
     assert.ok(fs.existsSync(path.join(APP, p)), p);
