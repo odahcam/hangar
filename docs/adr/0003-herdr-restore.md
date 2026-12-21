@@ -41,8 +41,6 @@ herdr, and put back within seconds hooks taken out by hand.
 
 ## What went wrong on the way
 
-- In that restart the installed v0.6.1, which still types, ran beside the hooks: hc took 13 s to have claude up, and in
-  that time v0.6.1 typed its line, which ended up unsent in claude's prompt.
 - Writing to `/dev/tty` from the hook: Claude Code starts hooks without a controlling terminal, so nothing reached hc.
   Writing to the claude process's own terminal device did.
 - `hc server stop` is an orderly stop: claude exits with code 1 on the hangup, which hc counts as an ordinary exit and
