@@ -6,7 +6,8 @@ Decided 2026-12-20.
 
 A Claude session in a herdr terminal comes back after a restart in the same terminal, brought back by hc itself.
 
-- The account's session hooks (`core/src/hook.rs`, installed per account from Settings) run `hangar-resume`. On
+- The account's session hooks (`core/src/hook.rs`) run `hangar-resume`. They follow the herdr integration's switch: on,
+  every account has them (`Hangar::sync_hooks`, on each pass and when the switch or an account changes); off, none. On
   SessionStart it tells the terminal the command that resumes the session: the resume helper with the session's id
   and account, in the session's folder (`core/src/osc7577.rs`). On SessionEnd, when the person quits (`/exit`, a
   logout), it clears that; any other end leaves it.

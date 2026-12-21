@@ -215,7 +215,6 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
 .accts input[type=number] { width: 64px; font: 12px var(--sans); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
 .accts .keep { font-size: 12px; color: var(--muted); }
-.accts .hook { display: flex; align-items: center; gap: 4px; margin-top: 2px; }
 .transfer { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; margin: 6px 0; }
 .transfer input[type=text] { font: 12px var(--sans); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; min-width: 260px; }
 .transfer select { font: 12px var(--sans); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
@@ -1164,20 +1163,11 @@ function accountsPanel() {
       mutate(() => Object.assign(a, { cleanupDays: v ?? 30, cleanupSet: v !== null }),
         () => apiLocal("PATCH", "/api/account", { dir: a.dir, cleanupDays: v }), { rerender: false });
     };
-    // The SessionStart hook notes sessions on herdr terminals: offered with the herdr integration on.
-    let hook = null;
-    if (herdr?.enabled) {
-      const box = el("input", { type: "checkbox", "aria-label": t("acctHook") });
-      box.checked = a.sessionStartHook;
-      box.onchange = () => mutate(() => Object.assign(a, { sessionStartHook: box.checked }),
-        () => apiLocal("PATCH", "/api/account", { dir: a.dir, sessionStartHook: box.checked }), { rerender: false });
-      hook = el("label", { class: "keep hook" }, [box, " " + t("acctHook")]);
-    }
     const toggle = a.hidden ? actBtn(t("show"), "", () => apiLocal("PATCH", "/api/account", { dir: a.dir, hidden: false }))
       : actBtn(a.added ? t("remove") : t("hide"), "", () => apiLocal("DELETE", "/api/account", { dir: a.dir }));
     return el("div", { class: "a" + (a.hidden ? " off" : "") }, [color, name,
       el("div", {}, [el("div", { class: "dir", text: a.dir }), el("div", { class: "meta", text: a.hidden ? t("hiddenL") : t("acctCounts", stats(a.dir)) }),
-        el("label", { class: "keep" }, [t("keepFor") + " ", keep, " " + t("keepUnit")]), hook]), toggle]);
+        el("label", { class: "keep" }, [t("keepFor") + " ", keep, " " + t("keepUnit")])]), toggle]);
   });
   const input = el("input", { type: "text", placeholder: t("addFolderPlaceholder"), "aria-label": t("addFolder") });
   const submit = el("button", { class: "btn", type: "submit", text: t("addFolder") });
@@ -1313,6 +1303,8 @@ function herdrSettings() {
   path.onchange = () => save({ hcPath: path.value }, path);
   return panel(t("pHerdr"), t("pHerdrSub"), [
     el("label", { class: "btn" }, [on, " " + t("herdrOn")]),
+    // On, every account gets the session hooks, through which hc brings its sessions back (docs/decisions.md).
+    el("div", { id: "herdrHooks", class: "meta", text: t("herdrHooks") }),
     el("label", { class: "transfer" }, [t("herdrPath") + " ", path]),
     herdr.enabled ? el("div", { id: "herdrHc", class: herdr.available ? "meta" : "meta warn",
       text: t(herdr.available ? "herdrFound" : "herdrMissing", { path: herdr.hc || "hc" }) }) : null,

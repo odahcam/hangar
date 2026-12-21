@@ -235,8 +235,6 @@ pub(crate) const COMMANDS: &[Command] = &[
         field("--hidden", Kind::OnOff, "hidden", "its sessions out of the list"),
         field("--cleanup-days", Kind::Days, "cleanupDays", "how long Claude Code keeps its transcripts")
             .confirm(None, "Claude Code deletes the account's transcripts older than that"),
-        field("--session-start-hook", Kind::OnOff, "sessionStartHook", "the session hooks in its settings.json, through which herdr brings its sessions back after a restart")
-            .confirm(Some("on"), "writes Hangar's session hooks into the account's settings.json: Claude Code runs them at every session's start and end"),
     ]),
     cmd("account remove", Api("DELETE", "account"), "Takes an account off Hangar: one added by hand is forgotten, one found is hidden", &[
         field("dir", Kind::Text, "dir", "the account's folder").required(),
@@ -249,8 +247,8 @@ pub(crate) const COMMANDS: &[Command] = &[
     ]),
     cmd("herdr status", Api("GET", "herdr"), "The herdr integration: its settings and whether hc answers", &[]),
     cmd("herdr set", Api("PATCH", "herdr"), "Changes the herdr integration", &[
-        field("--enabled", Kind::OnOff, "enabled", "the integration")
-            .confirm(Some("off"), "takes the session hooks out of every account: sessions no longer come back in their herdr terminal after a restart"),
+        field("--enabled", Kind::OnOff, "enabled", "the integration, and with it every account's session hooks")
+            .confirm(None, "on puts Hangar's session hooks in every account's settings.json, which Claude Code runs at each session's start and end; off takes them out, and sessions no longer come back in their herdr terminal after a restart"),
         field("--hc-path", Kind::Text, "hcPath", "the hc to call (\"\" goes back to finding it)")
             .confirm(None, "Hangar and the accounts' session hooks run the hc at this path"),
     ]),
@@ -675,6 +673,11 @@ mod tests {
             "account remove /a".into(),
             "account set /a --cleanup-days 1".into(),
             "herdr set --enabled off".into(),
+            // On puts the session hooks in every account's settings.json.
+            "herdr set --enabled on".into(),
+            "herdr set --hc-path /opt/hc".into(),
+            "account add /a".into(),
+            "detection set --account own".into(),
             "machine remove studio".into(),
             "machine sign-out".into(),
             "machine recover".into(),
@@ -683,7 +686,7 @@ mod tests {
             assert!(asks(&s), "{s}");
             assert!(!asks(&format!("{s} --yes")), "{s} --yes");
         }
-        for s in [format!("session transfer {ID} --to /b"), "herdr set --enabled on".into(), "remote set --enabled off".into(), "account set /a --name x".into()] {
+        for s in [format!("session transfer {ID} --to /b"), "remote set --enabled off".into(), "account set /a --name x".into()] {
             assert!(!asks(&s), "{s}");
         }
     }

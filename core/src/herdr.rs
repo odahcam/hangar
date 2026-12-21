@@ -213,29 +213,31 @@ impl Hangar {
     /// The tick runs whatever the settings say now: each pass reads them, so a change applies without a restart.
     pub fn spawn_herdr(self: &Arc<Self>) {
         let h = Arc::clone(self);
-        std::thread::spawn(move || {
-            h.refresh_hooks();
-            loop {
-                h.herdr_tick();
-                std::thread::sleep(TICK);
-            }
+        std::thread::spawn(move || loop {
+            h.sync_hooks();
+            h.herdr_tick();
+            std::thread::sleep(TICK);
         });
     }
 
-    /// The hooks installed in each account, written again as this Hangar writes them: an earlier install's had
-    /// SessionStart alone, or another path to the helper. An account whose hooks are already these is left alone:
-    /// Claude Code writes the same settings.json.
-    fn refresh_hooks(&self) {
-        if !self.herdr_on() {
-            return;
-        }
+    /// The session hooks follow the integration (docs/decisions.md): on, every account has them, as this Hangar writes
+    /// them (an earlier install's had SessionStart alone, or another path to the helper; an account Claude Code made
+    /// later gets them on the next pass); off, none has them. An account already as it should be is left alone: Claude
+    /// Code writes the same settings.json. The first account that couldn't take them, as its error (the others are
+    /// still done; each is logged, and tried again on the next pass).
+    pub(crate) fn sync_hooks(&self) -> Option<ApiError> {
+        let on = self.herdr_on();
         let hc = self.herdr_hc_path();
         let accounts = self.accounts_in(&self.db()).unwrap_or_default();
-        for a in accounts.into_iter().filter(|a| crate::hook::installed(&a.dir) && !crate::hook::current(&a.dir, hc.as_deref())) {
-            if let Err(crate::ApiError(_, e)) = crate::hook::set(&a.dir, true, hc.as_deref()) {
-                eprintln!("hooks: {}: {e}", a.dir.display());
+        let due = |dir: &Path| if on { !crate::hook::current(dir, hc.as_deref()) } else { crate::hook::installed(dir) };
+        let mut first = None;
+        for a in accounts.into_iter().filter(|a| due(&a.dir)) {
+            if let Err(e) = crate::hook::set(&a.dir, on, hc.as_deref()) {
+                eprintln!("hooks: {}: {}", a.dir.display(), e.1);
+                first.get_or_insert(e);
             }
         }
+        first
     }
 
     /// herdr is an opener: the integration is on and hc answers. What hc said is kept a few seconds: every Resume and
@@ -453,25 +455,17 @@ impl Hangar {
                 }
             }
         }
-        // Off drops the notes now, not on the next tick (the lock above is released first: hc_bin reads meta), and the
-        // SessionStart hooks that would write them again.
+        // Off drops the notes now, not on the next tick (the lock above is released first: hc_bin reads meta).
         if on == Some("0") {
             FORGOTTEN.store(true, Ordering::SeqCst);
             self.herdr_forget();
         }
-        let hooked = || self.accounts_in(&self.db()).unwrap_or_default().into_iter().filter(|a| crate::hook::installed(&a.dir));
-        if on == Some("0") {
-            for a in hooked() {
-                crate::hook::set(&a.dir, false, None)?;
-            }
-        } else if body["hcPath"].is_string() {
-            // The hooks call the hc set here.
-            let hc = self.herdr_hc_path();
-            for a in hooked() {
-                crate::hook::set(&a.dir, true, hc.as_deref())?;
-            }
+        // The accounts' hooks follow at once: on or off, and the hc they call. The setting stays either way; an
+        // account that couldn't take them is said, and tried again on the next pass.
+        match self.sync_hooks() {
+            Some(e) => Err(e),
+            None => Ok(json!({ "ok": true })),
         }
-        Ok(json!({ "ok": true }))
     }
 
 }

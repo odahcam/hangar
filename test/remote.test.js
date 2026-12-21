@@ -63,7 +63,7 @@ test("a paired device reads this machine's openers and herdr status; their setti
   }
   // Nothing of herdr's types into this machine's terminals from another.
   assert.deepEqual((await remote("POST", "/api/restore-herdr")).json, { error: "remote_forbidden" });
-  for (const [m, p, b] of [["PATCH", "/api/openers", { app: "x" }], ["PATCH", "/api/herdr", { enabled: false }], ["PATCH", "/api/account", { dir: w.claude, sessionStartHook: true }]]) {
+  for (const [m, p, b] of [["PATCH", "/api/openers", { app: "x" }], ["PATCH", "/api/herdr", { enabled: false }], ["PATCH", "/api/account", { dir: w.claude, hidden: true }]]) {
     assert.deepEqual((await remote(m, p, b)).json, { error: "remote_forbidden" }, `${m} ${p}`);
   }
 });

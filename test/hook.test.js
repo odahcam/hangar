@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
-const { BIN, RESUME, WIN32, makeWorld, calls, startServer, cleanup, waitFor } = require("./helpers");
+const { BIN, RESUME, WIN32, makeWorld, addAccount, calls, startServer, cleanup, waitFor } = require("./helpers");
 
 let w, srv, hcFile;
 beforeEach(() => { w = makeWorld(); hcFile = path.join(w.root, "hc.json"); fs.writeFileSync(hcFile, "[]"); });
@@ -17,37 +17,43 @@ const HC = path.join(BIN, "hc.js");
 const settingsFile = () => path.join(w.claude, "settings.json");
 const settings = () => JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
 const hookOn = async () => (await srv.api("GET", "/api/accounts")).json.find((a) => a.dir === w.claude).sessionStartHook;
-const setHook = (on) => srv.api("PATCH", "/api/account", { dir: w.claude, sessionStartHook: on });
+// The hooks follow the herdr integration (docs/decisions.md): on, every account has them; off, none.
+const setHerdr = (enabled) => srv.api("PATCH", "/api/herdr", { enabled });
 const ours = () => (settings().hooks?.SessionStart ?? []).flatMap((g) => g.hooks).filter((h) => h.command.includes("--session-start"));
+const ends = () => (settings().hooks?.SessionEnd ?? []).flatMap((g) => g.hooks).filter((h) => h.command.includes("--session-end"));
+const hooked = () => { try { return ours().length === 1 && ends().length === 1; } catch { return false; } };
 const start = () => startServer(w, { HANGAR_HC: HC, FAKE_HC: hcFile });
 const terms = () => JSON.parse(fs.readFileSync(hcFile, "utf8"));
 
 const mine = { hooks: [{ type: "command", command: "my-start-hook" }] };
 
-test("the hook goes into the account's settings.json beside its other settings and hooks, and comes out alone", async () => {
+test("with herdr on, the account gets the hooks beside its own settings and hooks; off takes them out alone", async () => {
   fs.writeFileSync(settingsFile(), JSON.stringify({ model: "opus", hooks: { SessionStart: [mine], Stop: [mine] } }));
   srv = await start();
-  assert.equal(await hookOn(), false);
-  assert.deepEqual((await setHook(true)).json, { ok: true });
+  await waitFor(hooked);
   assert.equal(await hookOn(), true);
   const s = settings();
   assert.equal(s.model, "opus");
   assert.deepEqual(s.hooks.Stop, [mine]);
   assert.deepEqual(s.hooks.SessionStart[0], mine);
-  assert.equal(ours().length, 1);
   assert.equal(ours()[0].type, "command");
   assert.ok(ours()[0].command.includes(path.basename(RESUME)), ours()[0].command);
-  // SessionEnd too, beside the person's own.
-  const ends = () => (settings().hooks?.SessionEnd ?? []).flatMap((g) => g.hooks).filter((h) => h.command.includes("--session-end"));
-  assert.equal(ends().length, 1);
   assert.ok(ends()[0].command.includes(path.basename(RESUME)) && !ends()[0].command.includes("--session-start"), ends()[0].command);
-  // Twice is still once.
-  await setHook(true);
-  assert.equal(ours().length, 1);
-  assert.equal(ends().length, 1);
-  await setHook(false);
+  assert.deepEqual((await setHerdr(false)).json, { ok: true });
   assert.equal(await hookOn(), false);
   assert.deepEqual(settings(), { model: "opus", hooks: { SessionStart: [mine], Stop: [mine] } });
+  // Back on, once, however many times.
+  await setHerdr(true);
+  await setHerdr(true);
+  assert.ok(hooked());
+});
+
+test("an account added later gets the hooks at once", async () => {
+  srv = await start();
+  const extra = addAccount(w, "extra", { scanned: false });
+  assert.deepEqual((await srv.api("POST", "/api/accounts", { dir: extra })).json, { dir: extra });
+  const hooks = JSON.parse(fs.readFileSync(path.join(extra, "settings.json"), "utf8")).hooks;
+  assert.ok(hooks.SessionStart[0].hooks[0].command.includes("--session-start") && hooks.SessionEnd[0].hooks[0].command.includes("--session-end"));
 });
 
 // The SessionStart hook tells the terminal how to bring the session back (OSC 7577); SessionEnd clears it when the
@@ -115,7 +121,7 @@ test("hooks installed before SessionEnd existed get it when Hangar starts", asyn
 // Claude Code writes the same settings.json: hooks that are already this install's aren't written again.
 test("hooks already current are left as they are when Hangar starts", async () => {
   srv = await start();
-  await setHook(true);
+  await waitFor(hooked);
   await srv.stop(); srv = null;
   const before = fs.statSync(settingsFile()).mtimeMs;
   const text = fs.readFileSync(settingsFile(), "utf8");
@@ -126,18 +132,22 @@ test("hooks already current are left as they are when Hangar starts", async () =
   assert.equal(fs.statSync(settingsFile()).mtimeMs, before, "not written again");
 });
 
-test("an account without the hooks gets none when Hangar starts", async () => {
+test("with herdr off, Hangar starting adds no hooks", async () => {
   fs.writeFileSync(settingsFile(), JSON.stringify({ model: "opus" }));
+  srv = await start();
+  await setHerdr(false);
+  assert.deepEqual(settings(), { model: "opus" });
+  await srv.stop(); srv = null;
   srv = await start();
   await new Promise((r) => setTimeout(r, 1500));
   assert.deepEqual(settings(), { model: "opus" });
+  assert.equal(await hookOn(), false);
 });
 
-test("removing the hook from a settings.json that only had it leaves no empty hooks behind", async () => {
+test("taking the hooks out of a settings.json that only had them leaves no empty hooks behind", async () => {
   srv = await start();
-  await setHook(true);
-  assert.equal(ours().length, 1);
-  await setHook(false);
+  await waitFor(hooked);
+  await setHerdr(false);
   assert.deepEqual(settings(), {});
 });
 
@@ -145,18 +155,15 @@ test("a hook of Hangar's from another install is replaced, not added to", async 
   const old = { hooks: [{ type: "command", command: "'/Old/Hangar.app/Contents/MacOS/hangar-resume' --session-start" }] };
   fs.writeFileSync(settingsFile(), JSON.stringify({ hooks: { SessionStart: [old] } }));
   srv = await start();
-  assert.equal(await hookOn(), true);
-  await setHook(true);
-  assert.equal(ours().length, 1);
-  assert.ok(!ours()[0].command.includes("/Old/"));
+  await waitFor(() => hooked() && !ours()[0].command.includes("/Old/"));
 });
 
 test("settings.json keeps its mode, a new one is the owner's alone, and a symlinked one stays a link", { skip: WIN32 }, async () => {
   srv = await start();
-  await setHook(true);
+  await waitFor(hooked);
   assert.equal(fs.statSync(settingsFile()).mode & 0o777, 0o600);
   fs.chmodSync(settingsFile(), 0o640);
-  await setHook(false);
+  await setHerdr(false);
   assert.equal(fs.statSync(settingsFile()).mode & 0o777, 0o640);
   // Kept in a dotfiles folder, linked from the account.
   const real = path.join(w.root, "dotfiles-settings.json");
@@ -164,39 +171,27 @@ test("settings.json keeps its mode, a new one is the owner's alone, and a symlin
   fs.chmodSync(real, 0o600);
   fs.rmSync(settingsFile());
   fs.symlinkSync(real, settingsFile());
-  await setHook(true);
+  await setHerdr(true);
   assert.ok(fs.lstatSync(settingsFile()).isSymbolicLink());
   assert.equal(JSON.parse(fs.readFileSync(real, "utf8")).model, "opus");
   assert.equal(ours().length, 1);
   assert.equal(fs.statSync(real).mode & 0o777, 0o600);
 });
 
-test("an unreadable settings.json is left alone", async () => {
+test("an unreadable settings.json is left alone, and said", async () => {
   fs.writeFileSync(settingsFile(), "{ not json");
   srv = await start();
-  const r = await setHook(true);
+  const r = await setHerdr(true);
   assert.deepEqual([r.status, r.json.error], [409, "settings_unreadable"]);
   assert.equal(fs.readFileSync(settingsFile(), "utf8"), "{ not json");
-  assert.equal((await srv.api("PATCH", "/api/account", { dir: w.claude, sessionStartHook: "yes" })).status, 400);
-});
-
-test("with the herdr integration off the hook isn't installed, and turning it off removes the installed ones", async () => {
-  fs.writeFileSync(settingsFile(), JSON.stringify({ hooks: { SessionStart: [mine] } }));
-  srv = await start();
-  await setHook(true);
-  await srv.api("PATCH", "/api/herdr", { enabled: false });
-  assert.equal(await hookOn(), false);
-  assert.deepEqual(settings(), { hooks: { SessionStart: [mine] } });
-  const r = await setHook(true);
-  assert.deepEqual([r.status, r.json.error], [409, "herdr_off"]);
-  assert.equal(await hookOn(), false);
-  await srv.api("PATCH", "/api/herdr", { enabled: true });
-  assert.deepEqual((await setHook(true)).json, { ok: true });
+  // The per-account switch is gone: the hooks follow herdr.
+  assert.ok((await srv.api("PATCH", "/api/account", { dir: w.claude, sessionStartHook: true })).status >= 400);
+  assert.equal(fs.readFileSync(settingsFile(), "utf8"), "{ not json");
 });
 
 test("the hook calls the hc set in Settings, and follows it when it changes", async () => {
   srv = await start();
-  await setHook(true);
+  await waitFor(hooked);
   assert.ok(!ours()[0].command.includes("--hc"));
   await srv.api("PATCH", "/api/herdr", { hcPath: "/opt/hc" });
   assert.match(ours()[0].command, /--hc ['"]\/opt\/hc['"]$/);
@@ -244,7 +239,6 @@ test("the installed command runs in a shell and notes the session", { skip: !fs.
   fs.writeFileSync(hcFile, JSON.stringify([{ address: "t1", pid: 4242, fg: 5000, labels: {} }]));
   srv = await start();
   await srv.api("PATCH", "/api/herdr", { hcPath: HC });
-  await setHook(true);
   const env = { ...process.env, HC_TERMINAL_ID: "t1", FAKE_HC: hcFile, FAKE_LOG: w.log };
   delete env.HANGAR_HC;
   const r = spawnSync(SH, ["-c", ours()[0].command], { input: JSON.stringify({ session_id: id }), encoding: "utf8", env });

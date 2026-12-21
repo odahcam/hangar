@@ -359,12 +359,8 @@ describe("the running app does what it is told", () => {
     assert.deepEqual([(await get()).cleanupDays, (await get()).hidden], [90, false]);
     await a.ok("account", "set", extra, "--cleanup-days", "default", "--yes");
     assert.equal((await get()).cleanupSet, false);
-    // The hooks go into the account's settings.json and run at every session: only with the person's yes; off needs none.
-    assert.equal((await a.cli(["account", "set", extra, "--session-start-hook", "on"])).code, 3);
-    assert.equal((await get()).sessionStartHook, false);
-    await a.ok("account", "set", extra, "--session-start-hook", "on", "--yes");
-    assert.equal((await get()).sessionStartHook, true);
-    await a.ok("account", "set", extra, "--session-start-hook", "off");
+    // The hooks follow herdr's switch, not an account's own.
+    assert.equal((await a.cli(["account", "set", extra, "--session-start-hook", "on", "--yes"])).code, 2);
     assert.equal((await a.cli(["account", "remove", extra])).code, 3);
     assert.deepEqual(await a.ok("account", "remove", extra, "--yes"), { removed: true });
     assert.equal(await get(), undefined);
@@ -400,7 +396,9 @@ describe("the running app does what it is told", () => {
     assert.equal((await a.cli(["herdr", "set", "--enabled", "off"])).code, 3);
     await a.ok("herdr", "set", "--enabled", "off", "--yes");
     assert.equal((await a.ok("herdr", "status")).enabled, false);
-    await a.ok("herdr", "set", "--enabled", "on");
+    // On puts the session hooks in every account: also with the person's yes.
+    assert.equal((await a.cli(["herdr", "set", "--enabled", "on"])).code, 3);
+    await a.ok("herdr", "set", "--enabled", "on", "--yes");
     // The hc Hangar and the hooks run: only with the person's yes.
     const hc = path.join(BIN, "hc.js");
     assert.equal((await a.cli(["herdr", "set", "--hc-path", hc])).code, 3);

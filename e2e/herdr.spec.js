@@ -41,7 +41,8 @@ test("nothing to restore by hand: no card, no button, no setting for it", async 
   await expect(page.locator("#herdrAuto, #herdrLogin")).toHaveCount(0);
 });
 
-// The session hooks, per account, against the real core: they land in the account's own settings.json.
+// The session hooks follow the herdr switch (docs/decisions.md), against the real core: on, every account's
+// settings.json has them; off, none. No switch per account.
 const settingsOf = () => path.join(w.claude, "settings.json");
 const hookIn = () => {
   try {
@@ -50,44 +51,35 @@ const hookIn = () => {
     return has("SessionStart", "--session-start") && has("SessionEnd", "--session-end");
   } catch { return false; }
 };
-const hookBox = (page) => page.getByRole("checkbox", { name: /Session hooks/ });
 
-test("each account offers the session hooks while herdr is on; the box installs and removes them", async ({ page }) => {
+test("herdr's switch puts the session hooks in every account and takes them out; it says so", async ({ page }) => {
   page = await srv.open(page);
   await page.locator("#settingsBtn").click();
-  const box = hookBox(page);
-  await expect(box).toHaveCount(1);
-  await expect(box).toHaveAccessibleName("Session hooks: after a restart, herdr brings this account's sessions back in their own terminal");
-  await expect(box).not.toBeChecked();
-  await box.check();
-  await expect.poll(hookIn).toBe(true);
-  await hookBox(page).uncheck();
+  await expect(page.locator("#herdrHooks")).toHaveText("On, Hangar puts its session hooks in every account's settings.json: after a restart, herdr brings each Claude session back in its own terminal.");
+  await expect(page.getByRole("checkbox", { name: /hook/i })).toHaveCount(0);
+  await page.locator("#herdrOn").uncheck();
   await expect.poll(hookIn).toBe(false);
-  // herdr off: the hooks go and so does the box; back on, it's offered again, unchecked.
-  await hookBox(page).check();
+  await page.locator("#herdrOn").check();
   await expect.poll(hookIn).toBe(true);
   await page.locator("#herdrOn").uncheck();
   await expect.poll(hookIn).toBe(false);
-  await expect(hookBox(page)).toHaveCount(0);
-  await page.locator("#herdrOn").check();
-  await expect(hookBox(page)).not.toBeChecked();
 });
 
-test("a hook that can't go into settings.json says why and stays unchecked", async ({ page }) => {
-  fs.writeFileSync(settingsOf(), "{ not json");
+test("a settings.json the hooks can't go into is said, and left as it is", async ({ page }) => {
   page = await srv.open(page);
   await page.locator("#settingsBtn").click();
-  await hookBox(page).check();
+  await page.locator("#herdrOn").uncheck();
+  await expect(page.locator("#herdrOn")).not.toBeChecked();
+  fs.writeFileSync(settingsOf(), "{ not json");
+  await page.locator("#herdrOn").check();
   await expect(page.locator("#toast .error")).toContainText("settings.json isn't valid JSON");
-  await expect(hookBox(page)).not.toBeChecked();
   expect(fs.readFileSync(settingsOf(), "utf8")).toBe("{ not json");
 });
 
-test("the herdr panel has no hook option of its own, and its hc path field looks like the other fields", async ({ page }) => {
+test("the herdr panel's hc path field looks like the other fields", async ({ page }) => {
   page = await srv.open(page);
   await page.locator("#settingsBtn").click();
   const panel = page.locator("#herdrPath").locator("xpath=ancestor::*[contains(@class,'panel')][1]");
-  await expect(panel).not.toContainText("Session hooks");
   await expect(panel).not.toContainText("coming soon");
   const bg = (loc) => loc.evaluate((e) => getComputedStyle(e).backgroundColor);
   expect(await bg(page.locator("#herdrPath"))).toBe(await bg(page.getByRole("spinbutton", { name: "Days to keep transcripts" }).first()));

@@ -187,12 +187,13 @@ impl Hangar {
         }
         row.hidden = false;
         db::put_account(&db, &row)?;
+        drop(db);
+        // With the herdr integration on it gets the session hooks, as every account does.
+        self.sync_hooks();
         Ok(json!({ "dir": k }))
     }
 
     pub(crate) fn update_account(&self, body: &Value) -> ApiResult {
-        // Read before the lock below: they take it too.
-        let (herdr_on, hc_path) = (self.herdr_on(), self.herdr_hc_path());
         let db = self.db();
         let mut row = self.account_row(&db, body)?;
         if let Some(name) = body["name"].as_str() {
@@ -214,18 +215,6 @@ impl Hangar {
                 d => Some(d.as_u64().filter(|d| *d >= 1).ok_or_else(|| ApiError(400, "cleanup_days".into()))?),
             };
             set_cleanup_days(Path::new(&row.dir), days)?;
-        }
-        // The SessionStart hook lives in the account's settings.json too; it notes sessions on herdr terminals, so it
-        // goes in only with the herdr integration on.
-        match &body["sessionStartHook"] {
-            Value::Null => {}
-            Value::Bool(on) => {
-                if *on && !herdr_on {
-                    return Err(ApiError(409, "herdr_off".into()));
-                }
-                crate::hook::set(Path::new(&row.dir), *on, hc_path.as_deref())?;
-            }
-            _ => return Err(ApiError(400, "sessionStartHook".into())),
         }
         db::put_account(&db, &row)?;
         Ok(json!({ "ok": true }))

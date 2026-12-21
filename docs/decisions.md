@@ -32,3 +32,4 @@
 - Open at Login lets the person choose how Hangar starts: in the tray (on macOS, without the window), with the window minimized, or with the window shown.
 - Open at Login turned off in Windows' own Startup apps (Task Manager, Settings) stays off: Hangar keeps that choice and Settings show it off. Hangar writes the login item again only when it was taken away.
 - A Claude session in a herdr terminal comes back after a restart in the terminal hc brings back for it, the same one: the account's session hooks tell the terminal how to resume it, and hc runs that itself. Hangar never types into a terminal, so there is no restore button, card or setting.
+- The session hooks follow Settings' "Restore Claude sessions in herdr terminals": on, Hangar puts them in every account's settings.json, accounts found later too; off, it takes them out of all. There is no switch per account.
