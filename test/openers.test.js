@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { BIN, RESUME, DARWIN, WIN32, makeWorld, addAccount, addSession, addLive, setTabs, calls, startServer, cleanup, waitFor } = require("./helpers");
+const { BIN, RESUME, DARWIN, WIN32, makeWorld, addAccount, addSession, addLive, setTabs, closeTerminal, calls, startServer, cleanup, waitFor } = require("./helpers");
 
 let w, srv;
 beforeEach(() => { w = makeWorld(); });
@@ -401,16 +401,79 @@ test("with the herdr integration off, herdr isn't an opener", { skip: !DARWIN &&
   assert.ok(!(await ids()).some((id) => id.endsWith(":herdr")));
 });
 
-test("a running session in a herdr terminal is shown there instead of opened again", { skip: !DARWIN }, async () => {
+// A session running in herdr terminal `address`, with `places()`' window (its panes: t7, t8, t9 here, t1 on box).
+// The claude stand-in is this process's child: this process stands for the terminal's program.
+function runningIn(address) {
   const s = addSession(w, { cwd: "/work/api", turns: [{ user: "a" }] });
   addLive(w, s);
-  // The claude stand-in is this process's child: this process stands for the terminal's program.
-  fs.writeFileSync(hcFile(), JSON.stringify([{ address: "t4", pid: process.pid, fg: 5000, labels: { "hangar.session": s.id, "hangar.pid": String(process.pid) } }]));
-  srv = await withHc({ HANGAR_HERDR_APP: path.join(BIN, "herdr-app.js") });
+  const env = places();
+  fs.writeFileSync(hcFile(), JSON.stringify([{ address, pid: process.pid, fg: 5000, labels: { "hangar.session": s.id, "hangar.pid": String(process.pid) } }]));
   setTabs(w, []);
+  return { s, env };
+}
+const noSecondCopy = () => {
+  assert.ok(!calls(w, "osascript").some((c) => c.script.includes("do script")), "no second copy in a terminal");
+  assert.ok(!calls(w, "hc").some((c) => c.args[0] === "run" || c.args[0] === "send"), "no second copy in herdr");
+};
+
+test("a running session in a herdr pane, of the shown space or not, has it focused instead of opened again", { skip: !DARWIN }, async () => {
+  const { s, env } = runningIn("t9");
+  srv = await withHc(env);
+  assert.deepEqual((await resume(s)).json, { focused: "t9" });
+  assert.deepEqual(dos(), [["do", "agent.focus", "--terminal", "t9"]]);
+  noSecondCopy();
+});
+
+test("a running session in a herdr terminal without a pane is shown over the tab, again on every Resume", { skip: !DARWIN }, async () => {
+  const { s, env } = runningIn("t4");
+  srv = await withHc(env);
+  for (const n of [1, 2]) {
+    assert.deepEqual((await resume(s)).json, { focused: "t4" });
+    assert.deepEqual(dos(), Array(n).fill(["do", "terminal.peek", "--terminal", "t4"]));
+  }
+  noSecondCopy();
+});
+
+test("another machine's pane with the same terminal number isn't this machine's", { skip: !DARWIN }, async () => {
+  const { s, env } = runningIn("t1");
+  srv = await withHc(env);
+  assert.deepEqual((await resume(s)).json, { focused: "t1" });
+  assert.deepEqual(dos(), [["do", "terminal.peek", "--terminal", "t1"]]);
+});
+
+test("a terminal kept as a tab since is focused, not shown over the tab", { skip: !DARWIN }, async () => {
+  const { s, env } = runningIn("t4");
+  srv = await withHc(env);
+  await resume(s);
+  fs.writeFileSync(env.FAKE_HERDR_SPACES, fs.readFileSync(env.FAKE_HERDR_SPACES, "utf8").replace('"t8"', '"t4"'));
   assert.deepEqual((await resume(s)).json, { focused: "t4" });
-  assert.deepEqual(calls(w, "herdr-app")[0].args, ["do", "agent.focus", "--terminal", "t4"]);
-  assert.ok(!calls(w, "osascript").some((c) => c.script.includes("do script")), "no second copy opened");
+  assert.deepEqual(dos().map((a) => a[1]), ["terminal.peek", "agent.focus"]);
+});
+
+test("herdr refusing to show a running session's terminal is said, never a second copy", { skip: !DARWIN }, async () => {
+  const { s, env } = runningIn("t4");
+  srv = await withHc({ ...env, FAKE_HERDR_REFUSES: "terminal.peek" });
+  assert.deepEqual(await resume(s).then((r) => [r.status, r.json]), [500, { error: 'no running terminal "t4"' }]);
+  noSecondCopy();
+});
+
+test("with herdr's window closed, a running session in herdr says so, never a second copy", { skip: !DARWIN }, async () => {
+  const { s, env } = runningIn("t4");
+  srv = await withHc(env);
+  closeWindow();
+  const r = await resume(s);
+  assert.equal(r.status, 500);
+  assert.match(r.json.error, /no Herdr window/);
+  noSecondCopy();
+});
+
+test("a running session in herdr is shown there without starting a closed Terminal", { skip: !DARWIN }, async () => {
+  const { s, env } = runningIn("t4");
+  closeTerminal(w);
+  srv = await withHc(env);
+  await srv.sessions();
+  assert.deepEqual((await resume(s)).json, { focused: "t4" });
+  assert.deepEqual(calls(w, "launch"), []);
 });
 
 test("a running session in a herdr terminal without herdr-app isn't an error", { skip: !DARWIN }, async () => {
