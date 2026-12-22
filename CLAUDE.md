@@ -8,6 +8,9 @@ Hangar is sold as the way to reduce the anxiety of working with many Claude Code
 
 Every feature and behavior gets exhaustive e2e specs.
 
+Before a PR goes to the user to test, run yourself everything you can end to end, against the real tools (hc,
+herdr-app) with throwaway terminals and data, not only the suites. Hand over only what needs their hands, and say why.
+
 ## Decisions
 
 Every understanding and decision agreed in a session goes into `docs/decisions.md` when it's made, and is read before changing what it covers.

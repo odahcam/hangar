@@ -22,6 +22,10 @@ keeps done detection (Haiku) from running.
 `HANGAR_INSTANCE=<letters and digits>` as well lets commands reach it: `target/debug/hangar-cli`, run with the same
 variables, talks to that instance and never to the installed app.
 
+The isolated app doesn't note herdr's terminals, nor write the session hooks when it opens. Its accounts are still the
+real ones: don't change the herdr switch or the hc path there, nor add, hide, show or remove an account. Each of those
+writes the session hooks in, or takes them out of, the accounts' real settings.json, pointing at this build's helper.
+
 ## With remote control
 
 Real data and device identity: the user quits the installed Hangar first (one identity, one instance), then
