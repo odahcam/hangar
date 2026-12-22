@@ -184,6 +184,8 @@ test("done detection can run every session under one chosen account; a chosen ac
   await srv.api("POST", "/api/classify");
   await classified();
   assert.equal(calls(w, "claude")[0].config, personal);
+  // The call is logged before that run is over, and one asked for while it goes on isn't run.
+  await waitFor(async () => (await srv.api("GET", "/api/classifier")).json.lastEnd);
 
   await srv.api("DELETE", "/api/account", { dir: personal });
   addSession(w, { turns: [{ user: "another" }] });
