@@ -408,16 +408,13 @@ impl Hangar {
         use crate::platform::macos as mac;
         let words: Vec<String> = line.iter().map(|a| a.text().to_string()).collect();
         let exec = format!("exec {}", words.iter().map(|w| posix_quote(w)).collect::<Vec<_>>().join(" "));
-        // Terminal and iTerm2 type into the shell their window opens with, which may not be the login shell (fish, set
-        // in iTerm2's profile or in Terminal's "Shells open with"): the POSIX quoting only holds without ' \ and !, so a
-        // folder or argument with one is refused.
-        let typed_unsafe = std::iter::once(cwd).chain(argv.iter().map(String::as_str)).any(|w| w.contains(['\'', '\\', '!']));
+        // Terminal and iTerm2 run a script holding the line (mac::script): nothing quoted is typed into the shell their
+        // window opens with, which may not be the one picked.
         match app.id {
-            // The login shell types the helper's line itself, as Terminal always did (see MacOs::open).
+            // The helper, then the login shell (see MacOs::open).
             "terminal" if shell.path == mac::login_shell() => self.platform.open(cwd, argv),
-            "terminal" | "iterm" if typed_unsafe => Err("unsupported_path".into()),
-            "terminal" => mac::terminal_type(&format!("cd {}\n{exec}", posix_quote(cwd))),
-            "iterm" => mac::iterm_type(&format!("cd {} && {exec}", posix_quote(cwd))),
+            "terminal" => mac::terminal_run(&mac::script(cwd, &exec)?),
+            "iterm" => mac::iterm_run(&mac::script(cwd, &exec)?),
             "ghostty" => {
                 let mut args = vec!["-na".to_string(), app.icon.clone(), "--args".into(), format!("--working-directory={cwd}"), "-e".into()];
                 args.extend(words);
