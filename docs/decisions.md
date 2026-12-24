@@ -22,12 +22,9 @@
 - The window is 60 s, down from 120 s: a relay clock further than that from the machine's own isn't what its calls are timed by.
 - Each machine measures its clock against the relay's when it connects, and sends the measure with every call and answer, refusals included. The difference between two measures is how far apart the two clocks are; the machine further from the relay's clock is the one to adjust.
 - A clock that is set while Hangar is connected makes it connect again, which measures it again.
-
-Not decided; what the code does meanwhile, and the other ways:
-
-- **From how far apart the adjustment is suggested.** Now 30 s, half the window. Less (5 s, say) warns sooner, about differences that change nothing in use; suggesting only past the window leaves one warning, the required one.
-- **What "require" does.** Now a warning that doesn't go away until the clock is set, while the calls that are too far off are refused as they already were. Hangar could also not let the person pick that machine: nothing fails halfway, but a difference that calls would still survive (45 s to each side of the relay's clock) closes the machine too.
-- **Where it shows.** Now the required one is a bar over every tab, and both are in Settings › Your machines, by the machine. Settings alone is quieter, and the person finds out when a call fails.
+- The adjustment is suggested from 30 s apart.
+- "Required" is a warning that stays until the clock is set. It doesn't block the machine; the calls that are too far off are refused as they already were.
+- The required one is a bar over every tab, and both are in Settings › Your machines, by the machine.
 
 ## Machines and herdr
 
