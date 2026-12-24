@@ -7,15 +7,19 @@
 // relay's chain counts only as an extension of what was pinned; a reset, a rollback or a rewritten history leaves
 // this machine refusing every chain until the person pairs it again.
 //
-// Call (plaintext inside Noise):   {"id": n, "at": ms, "m": method, "p": path, "b": body}
-// Reply:                           {"id": n, "s": status, "b": body}
+// Call (plaintext inside Noise):   {"id": n, "at": ms, "m": method, "p": path, "b": body, "c": clock}
+// Reply:                           {"id": n, "s": status, "b": body, "c": clock}
+//
+// "c" is how far the relay's clock is ahead of the sender's (ms; null when not known, missing from a Hangar before
+// it): with its own, each machine knows how far apart their two clocks are. It goes with refusals too, so a machine
+// whose calls are refused over the clocks still learns why.
 use super::chain::{self, check_pin, pin_of, Body, Entry, Pin, State};
 use super::identity::Identity;
 use super::link::{self, Cmd, Handler, LinkState};
 use super::oauth::{Auth, AuthError};
 use super::pairing::{self, Join, JoinStep, MemberStep, Offer};
 use super::peer::Peers;
-use super::secrets;
+use super::{clock_ms, secrets};
 use crate::{Hangar, Reply};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -96,8 +100,12 @@ pub struct Cloud {
     joined: Mutex<Option<String>>,
     /// The last pairing this machine tried was refused.
     join_refused: AtomicBool,
-    /// How far the relay's clock is ahead of this machine's (ms), as of the last connect.
+    /// How far the relay's clock is ahead of this machine's (ms), as of the last connect: what calls are timed by.
     skew: AtomicI64,
+    /// The same as measured, however far; None until the relay said.
+    clock: Mutex<Option<i64>>,
+    /// The other machines' own measure of it, as each last said, while they are online.
+    clocks: Mutex<HashMap<String, i64>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -153,6 +161,8 @@ impl Cloud {
             joined: Mutex::default(),
             join_refused: AtomicBool::new(false),
             skew: AtomicI64::new(0),
+            clock: Mutex::default(),
+            clocks: Mutex::default(),
             stop: Arc::new(AtomicBool::new(false)),
         });
         let (auth, handler, stop) = (Arc::clone(&cloud.auth), Arc::clone(&cloud) as Arc<dyn Handler>, Arc::clone(&cloud.stop));
@@ -166,7 +176,22 @@ impl Cloud {
 
     /// Now by the relay's clock: what calls are timed by, so machines whose clocks disagree still agree on a call's age.
     fn relay_now(&self) -> i64 {
-        chrono::Utc::now().timestamp_millis().saturating_add(self.skew.load(Ordering::SeqCst))
+        clock_ms().saturating_add(self.skew.load(Ordering::SeqCst))
+    }
+
+    /// Keeps what `device` says of its clock in `msg`, a call or a reply.
+    fn note_clock(&self, device: &str, msg: &Value) {
+        let mut clocks = lock(&self.clocks);
+        match msg["c"].as_i64() {
+            Some(c) => clocks.insert(device.into(), c),
+            None => clocks.remove(device),
+        };
+    }
+
+    /// Who is online now; what the others said of their clocks goes when they do.
+    fn set_online(&self, online: Vec<String>) {
+        lock(&self.clocks).retain(|d, _| online.contains(d));
+        lock(&self.view).online = online;
     }
 
     fn send(&self, frames: Vec<(String, Vec<u8>)>) {
@@ -181,8 +206,11 @@ impl Cloud {
         if v.trust == Trust::Member { v.state.members.clone() } else { chain::Members::new() }
     }
 
-    /// GET /api/cloud
+    /// GET /api/cloud. `clock` is how far the relay's clock is ahead of a machine's (ms; null when not known), and
+    /// `clockWindow` how far apart calls still go through.
     pub fn status(&self) -> Value {
+        let clocks = lock(&self.clocks).clone();
+        let clock = *lock(&self.clock);
         let v = lock(&self.view);
         let me = self.identity.device();
         let link = match &v.link {
@@ -192,12 +220,13 @@ impl Cloud {
             LinkState::Retrying(e) => json!({ "state": "retrying", "reason": e }),
         };
         let machines: Vec<Value> = if v.trust == Trust::Member {
-            v.state.members.keys().map(|d| json!({ "device": d, "me": *d == me, "online": *d == me || v.online.contains(d) })).collect()
+            v.state.members.keys().map(|d| json!({ "device": d, "me": *d == me, "online": *d == me || v.online.contains(d),
+                "clock": if *d == me { clock } else { clocks.get(d).copied() } })).collect()
         } else {
             vec![]
         };
         let offer = lock(&self.offer).as_ref().filter(|o| o.live()).map(|o| o.code().to_string());
-        json!({ "link": link, "account": v.sub, "device": me, "trust": v.trust, "machines": machines, "reset": v.reset_at, "offer": offer,
+        json!({ "link": link, "account": v.sub, "device": me, "trust": v.trust, "machines": machines, "clockWindow": link::MAX_SKEW_MS, "reset": v.reset_at, "offer": offer,
             "joining": lock(&self.join).as_ref().is_some_and(|j| j.live()), "joinRefused": self.join_refused.load(Ordering::SeqCst), "joined": *lock(&self.joined) })
     }
 
@@ -217,7 +246,7 @@ impl Cloud {
             let id = self.next_id.fetch_add(1, Ordering::SeqCst);
             let key = (device.to_string(), id);
             let (tx, rx) = mpsc::channel();
-            let msg = json!({ "id": id, "at": self.relay_now(), "m": method, "p": path, "b": body }).to_string();
+            let msg = json!({ "id": id, "at": self.relay_now(), "m": method, "p": path, "b": body, "c": *lock(&self.clock) }).to_string();
             // Registered under the peers lock: a reset of that session taken in between would otherwise miss it.
             let sent = {
                 let mut peers = lock(&self.peers);
@@ -521,7 +550,7 @@ impl Cloud {
     }
 
     fn reply(&self, to: &str, sid: &[u8; 8], call: &Value, r: Reply) {
-        let text = json!({ "id": call["id"], "s": r.status, "b": r.body }).to_string();
+        let text = json!({ "id": call["id"], "s": r.status, "b": r.body, "c": *lock(&self.clock) }).to_string();
         if let Ok(frames) = lock(&self.peers).reply(to, sid, text.as_bytes()) {
             self.send(frames);
         }
@@ -553,12 +582,13 @@ impl Handler for Cloud {
         lock(&self.view).link = s;
     }
 
-    fn ready(&self, sub: &str, nonce: &str, epoch: u64, chain: Vec<Entry>, online: Vec<String>, reset: Option<i64>, skew: i64) {
-        self.skew.store(skew, Ordering::SeqCst);
+    fn ready(&self, sub: &str, nonce: &str, epoch: u64, chain: Vec<Entry>, online: Vec<String>, reset: Option<i64>, ahead: Option<i64>) {
+        self.skew.store(link::skew(ahead), Ordering::SeqCst);
+        *lock(&self.clock) = ahead;
+        self.set_online(online);
         {
             let mut v = lock(&self.view);
             v.sub = Some(sub.into());
-            v.online = online;
             v.reset_at = reset;
             v.nonce = nonce.into();
         }
@@ -571,7 +601,7 @@ impl Handler for Cloud {
 
     fn control(&self, m: Value) {
         match m["t"].as_str() {
-            Some("presence") => lock(&self.view).online = serde_json::from_value(m["online"].clone()).unwrap_or_default(),
+            Some("presence") => self.set_online(serde_json::from_value(m["online"].clone()).unwrap_or_default()),
             Some("chain") => {
                 let entries = serde_json::from_value::<Vec<Entry>>(m["entries"].clone()).unwrap_or_default();
                 self.on_entries(m["epoch"].as_u64().unwrap_or(u64::MAX), entries);
@@ -640,6 +670,7 @@ impl Handler for Cloud {
         }
         for i in done {
             let Ok(msg) = serde_json::from_slice::<Value>(&i.message) else { continue };
+            self.note_clock(&from, &msg);
             if i.mine {
                 // On the session we started: only a reply, from the device we called, to a call still waiting.
                 if let Some((tx, _)) = msg["id"].as_u64().and_then(|id| lock(&self.calls).remove(&(from.clone(), id))) {

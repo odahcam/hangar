@@ -20,6 +20,17 @@ pub(crate) fn unb64(s: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(s).ok()
 }
 
+/// This machine's clock (ms), as remote control reads it. Debug builds add the ms in the file HANGAR_CLOCK_OFFSET
+/// names, read each time: the suites set a machine's clock wrong, and right again, without touching the computer's.
+pub(crate) fn clock_ms() -> i64 {
+    let offset = if cfg!(debug_assertions) {
+        std::env::var_os("HANGAR_CLOCK_OFFSET").and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0)
+    } else {
+        0
+    };
+    chrono::Utc::now().timestamp_millis().saturating_add(offset)
+}
+
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]
