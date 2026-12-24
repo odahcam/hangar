@@ -55,8 +55,9 @@ e 2") is not that ok.
   `gh workflow run ci.yml --ref <branch>`.
 - Jobs: relay, macOS, Windows. Runners are free for this public repo. The macOS job stays: it builds the release's
   `Hangar.zip`, runs `test:build` and the remote control end to end.
-- Runner faults, not Hangar's: the macOS job cancelled with no steps run, and "desktop app did not come up" on Windows.
-  Run it again.
+- Runner fault, not Hangar's: the macOS job cancelled with no steps run. Run it again.
+- "desktop app did not come up" on Windows isn't one thing: read what follows it before running it again
+  (`docs/decisions.md`, "Core and tests").
 - "a failed classification is retried on the next pass" failing is a race in the test, not Hangar's: `test/bin/claude.js`
   logs the call before it reads the verdict, which the spec changes in between. Run it again, until that's fixed.
 - UI specs failing on different tests each run aren't to be put down to the runner: run the workflow on `main` to
