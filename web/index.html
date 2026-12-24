@@ -322,9 +322,8 @@ function showView(v) {
 // through the relay. Only what that machine lets a paired device do goes there (see core/src/remote.rs); everything
 // else, settings included, stays on this machine.
 let cloud = null, remote = null, machine = "", machineNames = {};
-// herdr terminals that lost their Claude session to a restart (GET /api/herdr), of the machine shown: another
-// machine's Hangar restores its own (docs/decisions.md). Asked for apart from the list: it asks hc about every
-// terminal, and the list doesn't wait for that. An answer for a machine no longer shown is dropped.
+// The herdr integration's settings and whether hc answers (GET /api/herdr), of the machine shown. Asked for apart from
+// the list, which doesn't wait for hc. An answer for a machine no longer shown is dropped.
 let herdr = null;
 function loadHerdr() {
   const from = machine;
