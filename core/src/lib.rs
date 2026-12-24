@@ -21,6 +21,7 @@ mod remote;
 pub mod resume;
 mod scan;
 mod sessions;
+pub mod webview;
 
 use regex::Regex;
 use rusqlite::Connection;

@@ -9,7 +9,7 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { startServer, stopApp, BIN, ROOT, WIN32 } = require("../test/helpers");
-const { attach, released } = require("./webview");
+const { attach, dropPort } = require("./webview");
 
 const APP = process.env.HANGAR_APP || path.join(ROOT, "target/debug", "hangar" + (WIN32 ? ".exe" : ""));
 
@@ -80,8 +80,8 @@ async function launchWeb(w, env) {
 async function launchDesktop(w, env, args = []) {
   test.skip(!WIN32, "only WebView2 (Windows) can be driven over the DevTools protocol; test:build covers the macOS app");
   const profile = path.join(w.root, "webview");
-  // A spec that starts the app again does it on the same profile.
-  const free = await released(profile);
+  // A spec that starts the app again does it on the same profile, at once: the app waits for the last webview to let go.
+  dropPort(profile);
   const log = fs.openSync(path.join(w.root, "app.log"), "a");
   const proc = spawn(APP, args, {
     env: {
@@ -121,8 +121,7 @@ async function launchDesktop(w, env, args = []) {
     await stopApp(proc);
     fs.closeSync(log);
     const list = (dir) => { try { return fs.readdirSync(dir).join(", ") || "(empty)"; } catch { return "(missing)"; } };
-    throw new Error(`desktop app did not come up: ${e.message}\n${free ? "" : "its profile was still held by the last webview as it started\n"}`
-      + `profile: ${list(profile)}\nprofile/EBWebView: ${list(path.join(profile, "EBWebView"))}\n`
+    throw new Error(`desktop app did not come up: ${e.message}\nprofile: ${list(profile)}\nprofile/EBWebView: ${list(path.join(profile, "EBWebView"))}\n`
       + `app.log:\n${fs.readFileSync(path.join(w.root, "app.log"), "utf8").slice(-2000)}`);
   }
 

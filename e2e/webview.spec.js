@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
-const { attach, released, portFile, lockFile } = require("./webview");
+const { attach, dropPort, portFile } = require("./webview");
 
 const APP = "data:text/html,<title>app</title>";
 const isApp = (p) => p.url() === APP;
@@ -80,19 +80,10 @@ test("an app that exits is said at once", async () => {
   expect(Date.now() - at).toBeLessThan(3000);
 });
 
-test("a profile is waited for until its webview lets go, and the port it left is dropped", async () => {
+test("the port the last webview left is dropped, and a profile without one is fine", () => {
   fs.writeFileSync(portFile(profile), "1234\n");
-  // Nothing holds it: at once.
-  expect(await released(profile)).toBe(true);
+  dropPort(profile);
   expect(fs.existsSync(portFile(profile))).toBe(false);
-
-  fs.writeFileSync(lockFile(profile), "");
-  setTimeout(() => fs.rmSync(lockFile(profile)), 700);
-  const at = Date.now();
-  expect(await released(profile)).toBe(true);
-  expect(Date.now() - at).toBeGreaterThanOrEqual(600);
-
-  // Never let go: said, not waited for forever.
-  fs.writeFileSync(lockFile(profile), "");
-  expect(await released(profile, 300)).toBe(false);
+  dropPort(profile);
+  dropPort(path.join(profile, "nowhere"));
 });

@@ -7,18 +7,13 @@ const path = require("node:path");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const inTime = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw new Error(`no answer in ${ms} ms`); })]);
 
-// The file the webview writes its DevTools port to, in its profile, and the one it holds while it runs.
+// The file the webview writes its DevTools port to, in its profile.
 const portFile = (profile) => path.join(profile, "EBWebView", "DevToolsActivePort");
-const lockFile = (profile) => path.join(profile, "EBWebView", "lockfile");
 
-// Before an app starts on a profile another one just left: waits for the last webview to let go of it (started sooner,
-// the new app can fail with "The requested resource is in use" and exit), and drops the port it left written, which
-// would be tried as the new one's. False when the profile was still held after `timeout`.
-async function released(profile, timeout = 10000) {
-  const end = Date.now() + timeout;
-  while (fs.existsSync(lockFile(profile)) && Date.now() < end) await sleep(100);
-  fs.rmSync(portFile(profile), { force: true });
-  return !fs.existsSync(lockFile(profile));
+// Before an app starts on a profile another one just left: drops the port that one wrote, which would be tried as the
+// new one's. Still held by it, the file stays: a port nobody answers on is tried again until the new one is written.
+function dropPort(profile) {
+  try { fs.rmSync(portFile(profile), { force: true }); } catch {}
 }
 
 // What the DevTools server on `port` says it has, for the error.
@@ -68,4 +63,4 @@ async function attach(profile, wanted, { alive = () => true, timeout = 40000, co
   throw new Error(`${got} (${tries} connections in ${Math.round((Date.now() - start) / 1000)} s)${await targets(port)}`);
 }
 
-module.exports = { attach, released, portFile, lockFile };
+module.exports = { attach, dropPort, portFile };

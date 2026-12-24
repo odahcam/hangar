@@ -16,12 +16,10 @@
 - A new database is created in one commit, not one per table: each commit waits for the disk, and one per table took about a second on Windows, past the suites' 15 s with the disk busy.
 - `startServer` (`test/helpers.js`) stops a server that doesn't come up. Left running, its pipes would keep the test run from ending, the likely reason a Windows job sat until GitHub's six hours were up.
 - "desktop app did not come up" (`e2e/target.js`) in the Windows CI was two different failures, by the logs of five runs between 2026-12-14 and 2026-12-22 (three of them green, the retry having passed):
-  - **The app exited**, with `0x800700AA` ("The requested resource is in use") creating its webview, in a login spec that stops the app and starts it again on the same profile. An app now starts only once the last webview has let go of its profile (its `lockfile` is gone), for 10 s at most.
+  - **The app exited**, with `0x800700AA` ("The requested resource is in use") creating its webview, in a login spec that stops the app and starts it again on the same profile. Hangar itself now tries again: when the last webview still holds the profile, it opens its window as soon as it is let go of, for up to 10 s (`core/src/webview.rs`). The specs start it again at once, as a person would.
   - **The app ran, and the spec never got its page** (eleven launches, `app.log` empty). They came in pairs, within seconds of each other on the runner's two workers, in different specs, except on 2026-12-20, when one worker's launch failed beside a setting not saved within 5 s on the other, and both retries failed too. Why isn't known. The launch waited on a single connection; it now drops one that doesn't answer in 5 s or doesn't show the page in 8 s and makes another, for 40 s in all.
 - The error says how far the launch got (no port written, a port that doesn't answer, connected without the app's page) and what the webview's DevTools server lists, to tell the cause of the next one.
-- Not checked on Windows: these changes were tried against Chrome (`e2e/webview.spec.js`), and CI hasn't run them.
-
-Not decided: whether the app itself should try again when its webview is still held. Seen only in the specs, which start it again within a moment; a person who quits Hangar on Windows and opens it at once might meet the same exit. Trying again for a few seconds would cover it, at the cost of a slower start in that case; left as it is, Hangar would have to be opened a second time.
+- Not checked on Windows: the specs' connection was tried against Chrome (`e2e/webview.spec.js`), Hangar's trying again with a stand-in for the held profile on macOS (`test-cli/cli.test.js`), and CI hasn't run them.
 
 ## Machines and herdr
 
