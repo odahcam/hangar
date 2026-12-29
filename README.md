@@ -54,7 +54,7 @@ Resume opens the session in a new [Windows Terminal](https://aka.ms/terminal) ta
 
 - **Pending and Done lists** with every session in `~/.claude` (or `$CLAUDE_CONFIG_DIR`): status (to resume, in progress, done), drag-to-reorder priority, notes, and which ones are open right now.
 - **Several accounts**: every `~/.claude` and `~/.claude-*` folder is an account, plus any config folder you add in Settings (⚙, or Hangar → Settings…). Each session shows its account, the list filters by account, and accounts can be renamed, recolored or hidden. A session started with the wrong account can be copied or moved to another one, notes and status included.
-- **Resume, go to tab, close**: opens a closed session in a new terminal tab under its own account, jumps to the tab of an open one (macOS), or closes it.
+- **Resume, go to tab, close**: opens a closed session in a new terminal tab under its own account, jumps to an open one, or closes it. The terminal and the shell are picked in Settings or on the button: Terminal, iTerm2, Ghostty and WezTerm on macOS, Windows Terminal or a console on Windows, and herdr on both.
 - **Transcript backup**: copies the transcripts of pending sessions into Hangar's data folder, so Claude Code's automatic cleanup can't delete them.
 - **Done detection**: once a session has been closed for an hour, Claude Haiku reads its last messages. If it looks finished, you get a suggestion to confirm or dismiss. When it is at least 90% sure and can quote you saying so, it marks the session done by itself, and one click reopens it. It runs 30 seconds after Hangar starts and every 10 minutes after that; **Check for done now** on the Pending tab runs it right away.
 - **Insights**: how much RAM each open session holds, what's pending per project and for how long, prompts per day, longest and costliest sessions, storage per account, and when done detection last ran and runs next.
@@ -68,14 +68,14 @@ Everything Hangar does can be done from a command line too, with `hangar-cli`, w
 
 ## Data and privacy
 
-- Everything stays on your computer. State, notes and transcript backups live in `~/Library/Application Support/Hangar/` on macOS and `%APPDATA%\Hangar\` on Windows. Hangar opens no network port.
+- Everything stays on your computer, unless you sign in and turn on remote control in Settings: your other machines then see its sessions and act on them, through a relay that can't read what it carries. State, notes and transcript backups live in `~/Library/Application Support/Hangar/` on macOS and `%APPDATA%\Hangar\` on Windows. Hangar opens no network port.
 - Done detection sends the last ~24 messages of a closed session to Claude Haiku through your own `claude` CLI (fractions of a cent per session). It uses the Claude login of each session's own account, or one account you choose in Settings; Insights shows which.
 - Claude Code deletes transcripts after 30 days by default. To keep them longer, set the number of days per account in Settings; Hangar writes it as `"cleanupPeriodDays"` in that account's `settings.json`.
 
 ## Limitations
 
-- macOS: Terminal.app only (no iTerm2, Ghostty, etc.).
-- Windows: Windows Terminal can't be asked for its tabs, so Hangar can't bring an open session's tab forward, list idle tabs or close them. An open session shows no Resume button (resuming it again would fork it); Close still stops it.
+- macOS: idle tabs are listed and closed in Terminal.app only. In Ghostty and WezTerm, going to an open session brings the app forward, not its tab.
+- Windows: Windows Terminal can't be asked for its tabs, so Hangar can't list idle tabs or close them. It finds an open session's tab by its title.
 - Linux: not yet (see [#2](../../issues/2)).
 
 ## How it's built
