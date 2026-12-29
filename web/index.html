@@ -247,6 +247,7 @@ td.n { font: 12px var(--mono); text-align: right; font-variant-numeric: tabular-
 <body>
 <div class="wrap">
   <div class="remote-bar" id="remoteBanner" role="status" hidden><span class="msg"></span><button class="btn" id="remoteBack" data-i18n="showThisMachine"></button></div>
+  <div class="stale-bar" id="clockBar" role="alert" hidden><span class="msg"></span></div>
   <!-- No app name: the window's title bar has it. -->
   <header>
     <span class="counts" id="counts" data-i18n="loading"></span>
@@ -578,6 +579,10 @@ function render() {
   $("#tabs").hidden = set; $("#tiles").hidden = set || !!machine; $("#checkNow").hidden = view !== "pending" || !!machine;
   $("#tabs [data-v=insights]").hidden = !!machine;
   $("#remoteBanner").hidden = !machine || set;
+  // An adjustment that is required shows over every tab; Settings have it, and the suggested ones, by the machine.
+  const clocks = set ? [] : clockIssues().filter((i) => i.required);
+  $("#clockBar").hidden = !clocks.length;
+  $("#clockBar .msg").replaceChildren(...clocks.map((i) => el("div", { text: clockText(i) })));
   $("#loadError").hidden = !(loadError && loaded) || ins || set;
   if (loadError) $("#loadError .msg").textContent = t("staleList", { msg: loadProblem(loadError) });
   if (machine) {
@@ -1326,23 +1331,71 @@ async function loadCloud() {
   } catch { cloud = null; }
   const others = cloud?.machines?.filter((m) => !m.me) || [];
   // Names come from each machine, once, and nothing waits for them: a machine slow to answer shows its short key
-  // until it does, without holding back the sessions of the one shown.
-  for (const m of others.filter((m) => m.online && !machineNames[m.device] && !naming.has(m.device))) {
+  // until it does, without holding back the sessions of the one shown. Any answer, a refusal too, brings how that
+  // machine's clock stands (`clock` in GET /api/cloud): it is asked again now and then, and once a clock known is gone
+  // (the machine connected anew, maybe with its clock set).
+  for (const m of others) {
+    const gone = m.clock == null && clocked.has(m.device);
+    m.clock == null ? clocked.delete(m.device) : clocked.add(m.device);
+    if (gone) askedAt.delete(m.device);
+  }
+  const due = (m) => !machineNames[m.device] || !(Date.now() - askedAt.get(m.device) < ASK_EVERY_MS);
+  for (const m of others.filter((m) => m.online && due(m) && !naming.has(m.device))) {
     naming.add(m.device);
+    askedAt.set(m.device, Date.now());
     apiLocal("POST", "/api/cloud/call", { device: m.device, method: "GET", path: "/api/machine" })
       .then((r) => {
+        if (machineNames[m.device] === (r.name || short(m.device))) return;
         machineNames[m.device] = r.name || short(m.device);
         try { localStorage.setItem("machineNames", JSON.stringify(machineNames)); } catch {}
         machineOptions();
         if (!document.activeElement?.matches("input[type=text]")) render();
       }, () => {})
+      .then(readClocks)
       .finally(() => naming.delete(m.device));
   }
   if (machine && !others.some((m) => m.device === machine)) { machine = ""; try { localStorage.removeItem("machine"); } catch {} }
   machineOptions();
 }
 
-const naming = new Set();
+const naming = new Set(), clocked = new Set(), askedAt = new Map();
+const ASK_EVERY_MS = 5 * 60e3;
+
+// Clocks out of sync (docs/decisions.md). Each machine says how far the relay's clock is ahead of its own; the
+// difference between two is how far apart their clocks are, and the one further from the relay's is the one to adjust.
+// Up to CLOCK_SUGGEST_MS apart nothing is said. Past the window (clockWindow), or when calls between the two are
+// refused because one is timed by its own clock, the adjustment is required.
+const CLOCK_SUGGEST_MS = 30e3;
+function clockIssues() {
+  const all = cloud?.trust?.state === "member" ? cloud.machines : [], me = all.find((m) => m.me), out = [];
+  if (me?.clock == null) return out;
+  const max = cloud.clockWindow, own = (c) => (Math.abs(c) > max ? c : 0);
+  const others = all.filter((m) => !m.me), known = others.filter((m) => m.online && m.clock != null);
+  for (const m of known) {
+    const ahead = me.clock - m.clock, required = Math.abs(ahead) > max || Math.abs(own(me.clock) - own(m.clock)) > max;
+    if (!required && Math.abs(ahead) <= CLOCK_SUGGEST_MS) continue;
+    const mine = Math.abs(me.clock) > Math.abs(m.clock);
+    out.push({ device: mine ? me.device : m.device, to: t("clockOf", { name: machineName(m.device) }), mine, ahead: mine ? -ahead : ahead, required });
+  }
+  // This machine's clock is told once, against the machine it is furthest from; against the relay's when no other
+  // machine said how its own stands.
+  const ours = out.filter((i) => i.mine).sort((a, b) => b.required - a.required || Math.abs(b.ahead) - Math.abs(a.ahead));
+  if (!known.length && others.length && Math.abs(me.clock) > max) ours.push({ device: me.device, to: t("clockRelay"), mine: true, ahead: -me.clock, required: true });
+  return [...ours.slice(0, 1), ...out.filter((i) => !i.mine)];
+}
+// What an answer said of its machine's clock, shown without waiting for the next load.
+async function readClocks() {
+  const was = JSON.stringify(clockIssues());
+  try { cloud = await apiLocal("GET", "/api/cloud"); } catch { return; }
+  if (JSON.stringify(clockIssues()) !== was && !document.activeElement?.matches("input[type=text], textarea")) render();
+}
+function clockText(i) {
+  const s = Math.round(Math.abs(i.ahead) / 1000);
+  const by = s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`;
+  return t(i.ahead > 0 ? "clockAhead" : "clockBehind", { name: i.mine ? t("thisMachine") : machineName(i.device), by, other: i.mine ? i.to : t("clockHere") })
+    + " " + t(i.required ? "clockRequired" : "clockSuggested", { max: Math.round(cloud.clockWindow / 1000) });
+}
+
 function machineOptions() {
   const others = cloud?.machines?.filter((m) => !m.me) || [];
   const sel = $("#machine");
@@ -1370,11 +1423,12 @@ function cloudPanel() {
     return el("div", { class: "accts" }, [form]);
   };
   if (trust === "member") {
-    kids.push(...c.machines.map((m) => el("div", { class: "meta" }, [
+    const clocks = clockIssues();
+    kids.push(...c.machines.flatMap((m) => [el("div", { class: "meta" }, [
       el("span", { text: (m.me ? t("thisMachine") : machineName(m.device)) + (m.online ? "" : " " + t("offlineL")) }),
       el("span", { class: "dir", text: short(m.device) }),
       actBtn(m.me ? t("leave") : t("remove"), "danger", () => apiLocal("POST", "/api/cloud/remove", { device: m.device })),
-    ])));
+    ]), ...clocks.filter((i) => i.device === m.device).map((i) => el("div", { class: i.required ? "warn-box clock" : "meta clock", text: clockText(i) }))]));
     if (c.offer) kids.push(el("div", { class: "warn-box" }, [el("strong", { text: c.offer.slice(0, 3) + "-" + c.offer.slice(3) }), el("span", { text: t("offerHint") })]));
     // Who the last code let in, with a way back: someone else may have read the code first.
     if (c.joined) kids.push(el("div", { class: "warn-box" }, [el("span", { text: t("joinedNow", { id: short(c.joined) }) }),

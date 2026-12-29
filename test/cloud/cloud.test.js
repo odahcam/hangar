@@ -23,8 +23,10 @@ after(async () => {
 async function hangar() {
   const w = makeWorld();
   worlds.push(w);
-  const env = relay.env(fs.mkdtempSync(path.join(w.root, "secrets-")));
-  const h = { w, srv: await startServer(w, env) };
+  // How far this machine's clock is from the computer's (ms), read each time it looks at the clock.
+  const clock = path.join(w.root, "clock");
+  const env = { ...relay.env(fs.mkdtempSync(path.join(w.root, "secrets-"))), HANGAR_CLOCK_OFFSET: clock };
+  const h = { w, srv: await startServer(w, env), setClock: (ms) => fs.writeFileSync(clock, String(ms)) };
   servers.push(h.srv);
   // The same machine started over: its identity, sign-in and pin kept, its sessions with the others gone.
   h.restart = async () => {
@@ -49,9 +51,12 @@ async function until(srv, pred, what) {
   throw new Error(`timed out waiting for ${what}: ${JSON.stringify((await srv.api("GET", "/api/cloud")).json)}`);
 }
 
+// The account's two machines, paired by the first test and used by the next.
+let a, b;
+
 test("the first machine roots the chain, the second pairs with a code, and one drives the other", { skip, timeout: 120000 }, async () => {
-  const a = await hangar();
-  const b = await hangar();
+  a = await hangar();
+  b = await hangar();
   const session = addSession(b.w, { turns: [{ user: "on b" }] });
 
   await signIn(a.srv);
@@ -103,4 +108,47 @@ test("the first machine roots the chain, the second pairs with a code, and one d
   assert.deepEqual(change.r.json, { error: "machine_reset" });
   assert.ok(change.ms < 5000, `the change took ${change.ms} ms`);
   assert.equal((await b.srv.session(session.id)).note, "from a");
+});
+
+// Each machine measures its clock against the relay's and says so in every call and answer: both know how far apart
+// they are, also when the clocks are why a call is refused. A clock set anew is measured anew, with nothing restarted.
+test("machines know how far apart their clocks are, and calls go through within 60 s", { skip, timeout: 120000 }, async () => {
+  const near = (ms) => (c) => c != null && Math.abs(c - ms) < 5000;
+  const status = async (h) => (await h.srv.api("GET", "/api/cloud")).json;
+  const { device: aKey } = await status(a), { device: bKey } = await status(b);
+  const clockOf = (s, device) => s.machines.find((m) => m.device === device)?.clock;
+  const ready = (h, own) => until(h.srv, (s) => s.link.state === "online" && s.trust?.state === "member" && s.machines.every((m) => m.online) && near(own)(clockOf(s, s.device)), `a clock ${own} ms off`);
+  const call = () => a.srv.api("POST", "/api/cloud/call", { device: bKey, method: "GET", path: "/api/machine" });
+  const known = async (aMs, bMs) => {
+    for (const s of [await status(a), await status(b)]) {
+      assert.ok(near(aMs)(clockOf(s, aKey)) && near(bMs)(clockOf(s, bKey)), JSON.stringify(s.machines));
+      assert.equal(s.clockWindow, 60000);
+    }
+  };
+
+  await ready(a, 0);
+  await ready(b, 0);
+  assert.equal((await call()).status, 200);
+  await known(0, 0);
+
+  // 45 s ahead, within the window: it still answers, both timing the call by the relay's clock.
+  b.setClock(45_000);
+  await ready(b, -45_000);
+  await ready(a, 0);
+  assert.equal((await call()).status, 200);
+  await known(0, -45_000);
+
+  // 90 s ahead: refused, and the refusal says why to both.
+  b.setClock(90_000);
+  await ready(b, -90_000);
+  await ready(a, 0);
+  assert.deepEqual((await call()).json, { error: "stale_call" });
+  await known(0, -90_000);
+
+  // Set right again.
+  b.setClock(0);
+  await ready(b, 0);
+  await ready(a, 0);
+  assert.equal((await call()).status, 200);
+  await known(0, 0);
 });

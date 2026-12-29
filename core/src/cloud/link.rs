@@ -5,7 +5,7 @@
 use super::chain::Entry;
 use super::identity::Identity;
 use super::oauth::{AuthError, Auth};
-use super::{b64, unb64};
+use super::{b64, clock_ms, unb64};
 use serde_json::{json, Value};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,29 +22,56 @@ const PING_EVERY: Duration = Duration::from_secs(30);
 const RENEW_BEFORE_S: i64 = 120;
 const TICK: Duration = Duration::from_millis(200);
 /// How far the relay's clock may be from this machine's and still be what calls are timed by.
-const MAX_SKEW_MS: i64 = 120_000;
+pub const MAX_SKEW_MS: i64 = 60_000;
+/// This machine's clock moved by more than this under an open connection (set by hand or by the system, or the
+/// computer slept): how far it is from the relay's is measured again, on a new connection.
+const CLOCK_MOVED_MS: u64 = 2_000;
 
-/// How far the relay's clock (`now`, read while the proof `sent` was answered, `got`) is ahead of this one; 0 when
-/// it didn't say or is further than MAX_SKEW_MS.
-fn skew(now: Option<i64>, sent: i64, got: i64) -> i64 {
-    let s = now.map_or(0, |now| now.saturating_sub(sent / 2 + got / 2));
-    if s.unsigned_abs() <= MAX_SKEW_MS as u64 {
-        s
-    } else {
-        eprintln!("cloud: the relay's clock is {s} ms from this machine's; not used");
-        0
+/// How far the relay's clock (`now`, read while the proof `sent` was answered, `got`) is ahead of this one; None when
+/// it didn't say.
+fn ahead(now: Option<i64>, sent: i64, got: i64) -> Option<i64> {
+    now.map(|now| now.saturating_sub(sent / 2 + got / 2))
+}
+
+/// The part of `ahead` calls are timed by: 0 when it isn't known or is further than MAX_SKEW_MS.
+pub fn skew(ahead: Option<i64>) -> i64 {
+    match ahead {
+        Some(s) if s.unsigned_abs() <= MAX_SKEW_MS as u64 => s,
+        Some(s) => {
+            eprintln!("cloud: the relay's clock is {s} ms from this machine's; not used");
+            0
+        }
+        None => 0,
+    }
+}
+
+/// Whether the clock moved, `wall` ms having passed by it and `elapsed` in fact.
+fn moved(wall: i64, elapsed: Duration) -> bool {
+    wall.saturating_sub(elapsed.as_millis() as i64).unsigned_abs() > CLOCK_MOVED_MS
+}
+
+#[cfg(test)]
+#[test]
+fn a_relay_clock_beyond_the_cap_is_known_but_not_used() {
+    let at = |now| ahead(now, 1_000_000, 1_000_000);
+    assert_eq!(at(Some(1_035_000)), Some(35_000));
+    assert_eq!(skew(at(Some(1_035_000))), 35_000);
+    assert_eq!(skew(at(Some(1_000_000 - 60_000))), -60_000);
+    assert_eq!((at(None), skew(None)), (None, 0));
+    assert_eq!(at(Some(1_060_001)), Some(60_001));
+    for now in [1_000_000 + 60_001, i64::MIN, i64::MAX] {
+        assert_eq!(skew(at(Some(now))), 0);
     }
 }
 
 #[cfg(test)]
 #[test]
-fn a_relay_clock_beyond_the_cap_is_not_used() {
-    assert_eq!(skew(Some(1_035_000), 1_000_000, 1_000_000), 35_000);
-    assert_eq!(skew(Some(1_000_000 - 120_000), 1_000_000, 1_000_000), -120_000);
-    assert_eq!(skew(None, 1_000_000, 1_000_000), 0);
-    for now in [1_000_000 + 120_001, i64::MIN, i64::MAX] {
-        assert_eq!(skew(Some(now), 1_000_000, 1_000_000), 0);
-    }
+fn a_clock_that_moved_is_told_from_time_passing() {
+    let hour = Duration::from_secs(3600);
+    assert!(!moved(3_600_000, hour));
+    assert!(!moved(3_602_000, hour) && !moved(3_598_000, hour));
+    assert!(moved(3_602_001, hour) && moved(3_597_999, hour));
+    assert!(moved(i64::MIN, hour) && moved(i64::MAX, hour));
 }
 
 /// What leaves: a control message, or a frame for another device.
@@ -65,9 +92,9 @@ pub enum LinkState {
 pub trait Handler: Send + Sync {
     fn state(&self, s: LinkState);
     /// The relay accepted the socket: the account, its chain, who is online, and how far the relay's clock is ahead
-    /// of this machine's (ms).
+    /// of this machine's (ms), as measured, if it said.
     #[allow(clippy::too_many_arguments)]
-    fn ready(&self, sub: &str, nonce: &str, epoch: u64, chain: Vec<Entry>, online: Vec<String>, reset: Option<i64>, skew: i64);
+    fn ready(&self, sub: &str, nonce: &str, epoch: u64, chain: Vec<Entry>, online: Vec<String>, reset: Option<i64>, ahead: Option<i64>);
     /// Any other control message (chain, reset, presence, offline, error, ...).
     fn control(&self, m: Value);
     fn frame(&self, from: String, payload: Vec<u8>);
@@ -162,7 +189,7 @@ fn session(auth: &Auth, identity: &Identity, handler: &dyn Handler, rx: &Receive
     let challenge = read_json(&mut ws)?;
     let nonce = challenge["nonce"].as_str().filter(|_| challenge["t"] == "challenge").ok_or_else(|| fail("no challenge"))?.to_string();
     let prove = json!({ "t": "prove", "device": identity.device(), "sig": identity.prove(&access.sub, &nonce) });
-    let sent = chrono::Utc::now().timestamp_millis();
+    let sent = clock_ms();
     ws.send(Message::Text(prove.to_string().into())).map_err(fail)?;
     let ready = loop {
         let m = read_json(&mut ws)?;
@@ -174,11 +201,12 @@ fn session(auth: &Auth, identity: &Identity, handler: &dyn Handler, rx: &Receive
     // most half the round trip. A relay that doesn't say: no skew. The relay isn't trusted with the clock calls are
     // aged by beyond MAX_SKEW_MS: past that it's ignored, so a call it holds back arrives at most
     // MAX_CALL_AGE_MS + 2 × MAX_SKEW_MS late.
-    let skew = skew(ready["now"].as_i64(), sent, chrono::Utc::now().timestamp_millis());
+    let (measured, since) = (clock_ms(), Instant::now());
+    let ahead = ahead(ready["now"].as_i64(), sent, measured);
     let chain: Vec<Entry> = serde_json::from_value(ready["chain"].clone()).map_err(fail)?;
     let online: Vec<String> = serde_json::from_value(ready["online"].clone()).unwrap_or_default();
     handler.state(LinkState::Online);
-    handler.ready(&access.sub, &nonce, ready["epoch"].as_u64().unwrap_or(0), chain, online, ready["reset"].as_i64(), skew);
+    handler.ready(&access.sub, &nonce, ready["epoch"].as_u64().unwrap_or(0), chain, online, ready["reset"].as_i64(), ahead);
 
     set_timeout(&mut ws, Some(TICK));
     let (mut exp, mut last_ping, mut renewing) = (access.exp, Instant::now(), false);
@@ -186,6 +214,10 @@ fn session(auth: &Auth, identity: &Identity, handler: &dyn Handler, rx: &Receive
         if stop.load(Ordering::SeqCst) {
             let _ = ws.close(None);
             return Ok(());
+        }
+        if moved(clock_ms().saturating_sub(measured), since.elapsed()) {
+            let _ = ws.close(None);
+            return Err(fail("this machine's clock changed"));
         }
         match ws.read() {
             Ok(Message::Text(t)) => {
