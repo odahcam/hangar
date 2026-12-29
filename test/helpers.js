@@ -110,6 +110,11 @@ function setTabs(w, tabs) {
   fs.writeFileSync(w.tabs, tabs.map((t) => `/dev/${t.tty}\t${t.busy}\t${t.title ?? ""}`).join("\n"));
 }
 
+// Terminal isn't running, until a script starts it (logged as a "launch" call).
+function closeTerminal(w) {
+  fs.writeFileSync(w.tabs + ".closed", "");
+}
+
 // Verdict rules for the fake claude: first rule whose `match` occurs in the prompt wins.
 function setVerdicts(w, rules) {
   fs.writeFileSync(w.verdicts, JSON.stringify(rules));
@@ -232,4 +237,4 @@ async function waitFor(fn, { timeout = 10000, every = 100 } = {}) {
   }
 }
 
-module.exports = { stopApp, ROOT, BIN, RESUME, HOUR, DAY, DARWIN, WIN32, resumed, ago, makeWorld, addAccount, addSession, appendTurns, addLive, setTabs, setVerdicts, calls, startServer, cleanup, waitFor };
+module.exports = { stopApp, ROOT, BIN, RESUME, HOUR, DAY, DARWIN, WIN32, resumed, ago, makeWorld, addAccount, addSession, appendTurns, addLive, setTabs, closeTerminal, setVerdicts, calls, startServer, cleanup, waitFor };

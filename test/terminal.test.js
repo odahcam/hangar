@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { RESUME, DARWIN, WIN32, makeWorld, addAccount, addSession, appendTurns, addLive, setTabs, calls, resumed, startServer, cleanup, waitFor } = require("./helpers");
+const { RESUME, DARWIN, WIN32, makeWorld, addAccount, addSession, appendTurns, addLive, setTabs, closeTerminal, calls, resumed, startServer, cleanup, waitFor } = require("./helpers");
 
 let w, srv;
 beforeEach(() => { w = makeWorld(); });
@@ -178,6 +178,42 @@ test("closing idle tabs exits only tabs with nothing running", { skip: !DARWIN }
   await tick();
   const exited = calls(w, "osascript").filter((c) => c.script.includes('do script "exit"')).map((c) => c.script.match(/"\/dev\/(\w+)"/)[1]);
   assert.deepEqual(exited.sort(), ["ttys001", "ttys003"]);
+});
+
+// With Terminal closed, only opening a session in it starts it.
+test("listing sessions, the insights and closing idle tabs never start a closed Terminal", { skip: !DARWIN }, async () => {
+  const s = addSession(w, { turns: [{ user: "first prompt" }] });
+  addLive(w, s);
+  setTabs(w, [{ tty: "ttys001", busy: false }]);
+  closeTerminal(w);
+  srv = await startServer(w);
+  assert.equal((await srv.session(s.id)).title, "first prompt");
+  assert.equal((await srv.api("GET", "/api/insights")).status, 200);
+  assert.deepEqual((await srv.api("POST", "/api/close-idle-tabs")).json, { closed: 0 });
+  assert.ok(calls(w, "osascript").length, "Terminal was asked about");
+  assert.deepEqual(calls(w, "launch"), []);
+});
+
+test("closing a live session never starts a closed Terminal", { skip: !DARWIN }, async () => {
+  const s = addSession(w, { turns: [{ user: "a" }] });
+  const child = addLive(w, s);
+  closeTerminal(w);
+  srv = await startServer(w);
+  assert.deepEqual((await srv.api("POST", `/api/close/${s.id}`)).json, { closed: true });
+  await waitFor(() => !alive(child.pid) || child.exitCode !== null || child.signalCode !== null);
+  await waitFor(() => calls(w, "osascript").some((c) => c.script.includes('do script "exit" in t')));
+  await tick(300);
+  assert.deepEqual(calls(w, "launch"), []);
+});
+
+test("resuming a closed session in Terminal still starts it, once, only then", { skip: !DARWIN }, async () => {
+  const s = addSession(w, { cwd: "/work/api", turns: [{ user: "a" }] });
+  closeTerminal(w);
+  srv = await startServer(w);
+  await srv.sessions();
+  assert.deepEqual(calls(w, "launch"), []);
+  assert.deepEqual((await srv.api("POST", `/api/resume/${s.id}`)).json, { opened: true });
+  assert.equal(calls(w, "launch").length, 1);
 });
 
 test("on Windows a live session is live, with no tab to focus", { skip: !WIN32 }, async () => {
