@@ -36,9 +36,7 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-// Terminal types `do script` into the user's login shell. sh_quote is POSIX quoting: in fish \' and \\ are escapes
-// inside single quotes and csh/tcsh expand ! there, so for those shells a path with one of them is refused rather
-// than typed. Overridable so tests can stand in for the account's shell.
+// The account's login shell. Overridable so tests can stand in for it.
 static LOGIN_SHELL: LazyLock<String> = LazyLock::new(|| {
     std::env::var("HANGAR_LOGIN_SHELL").unwrap_or_else(|_| {
         // SAFETY: getpwuid returns a pointer into static storage or null; it is read once, here, before any other call.
@@ -63,17 +61,53 @@ pub(crate) fn open_bin() -> String {
     OPEN.clone()
 }
 
-/// A new Terminal window typing `line` into the login shell.
-pub(crate) fn terminal_type(line: &str) -> Result<(), String> {
-    osascript_ok(&format!("tell application \"Terminal\"\ndo script {}\nactivate\nend tell", as_string(line)))
+/// What a terminal app runs, as a script of its own: `body` (POSIX sh) after a cd into `cwd`. Terminal types into the
+/// shell its window opens with, and iTerm2 into its profile's, which may not be the login shell nor POSIX (fish reads
+/// \' inside single quotes as an escape, PowerShell and nu quote otherwise): a quoted line typed there could end its
+/// quote early and run the rest. So nothing quoted is typed: the script, run by /bin/sh, holds the quoting, and only
+/// its path is typed, made of characters every shell takes as they are. It removes itself as it starts. Its folder is
+/// Hangar's own, private to the person.
+pub(crate) fn script(cwd: &str, body: &str) -> Result<String, String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // SAFETY: getuid has no failure mode.
+    let uid = unsafe { libc::getuid() };
+    let dir = std::env::temp_dir().join(format!("hangar-{uid}"));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    // Ours, a real folder, and no one else's to write in: else another user could swap the script.
+    let m = std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
+    if !m.is_dir() || m.uid() != uid || m.permissions().mode() & 0o077 != 0 {
+        return Err("unsupported_path".into());
+    }
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let path = dir.join(format!("resume-{}-{nanos}-{n}", std::process::id()));
+    let text = path.to_string_lossy().into_owned();
+    if !text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
+        return Err("unsupported_path".into());
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&path).map_err(|e| e.to_string())?;
+    write!(f, "#!/bin/sh\nrm -f -- \"$0\"\ncd {} || exit 1\n{body}\n", sh_quote(cwd)).map_err(|e| e.to_string())?;
+    Ok(text)
 }
 
-/// A new iTerm2 window typing `line` into the login shell.
-pub(crate) fn iterm_type(line: &str) -> Result<(), String> {
-    osascript_ok(&format!(
-        "tell application \"iTerm\"\nset w to (create window with default profile)\ntell current session of w to write text {}\nactivate\nend tell",
-        as_string(line)
-    ))
+/// A new Terminal window running the script at `path` (see `script`): only the path is typed.
+pub(crate) fn terminal_run(path: &str) -> Result<(), String> {
+    run_or_remove(path, osascript_ok(&format!("tell application \"Terminal\"\ndo script {}\nactivate\nend tell", as_string(path))))
+}
+
+/// A new iTerm2 window running the script at `path` (see `script`) as its command, typing nothing.
+pub(crate) fn iterm_run(path: &str) -> Result<(), String> {
+    run_or_remove(path, osascript_ok(&format!("tell application \"iTerm\"\ncreate window with default profile command {}\nactivate\nend tell", as_string(path))))
+}
+
+/// A script the app wasn't driven to run (it may not be driven, say) removes nothing itself: it goes here.
+fn run_or_remove(path: &str, r: Result<(), String>) -> Result<(), String> {
+    if r.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    r
 }
 
 /// Brings forward the iTerm2 session on `tty`, if iTerm2 runs and has it (asking a stopped iTerm2 would start it).
@@ -115,11 +149,6 @@ pub(crate) fn host_app(pid: u32) -> Option<&'static str> {
         })
         .collect();
     chain.iter().find_map(|p| APPS.iter().find(|(pat, _)| comm.get(p).is_some_and(|c| c.contains(pat))).map(|(_, id)| *id))
-}
-
-fn posix_typable(s: &str) -> bool {
-    let shell = Path::new(LOGIN_SHELL.as_str()).file_name().and_then(OsStr::to_str).unwrap_or("");
-    matches!(shell, "zsh" | "bash" | "sh" | "ksh" | "dash") || !s.contains(['\'', '\\', '!'])
 }
 
 fn tab_script(tty: &str, body: &str) -> String {
@@ -186,18 +215,12 @@ impl Platform for MacOs {
         osascript(&tab_script(tty, "set selected of t to true\nset index of w to 1\nactivate")).trim() == "ok"
     }
 
+    // The helper in the session's folder, then the login shell there, which stays once claude exits.
     fn open(&self, cwd: &str, argv: &[String]) -> Result<(), String> {
-        if !posix_typable(cwd) || argv.iter().any(|a| !posix_typable(a)) {
-            return Err("unsupported_path".into());
-        }
-        // Terminal learns a tab's directory (what a new tab inherits) from the OSC 7 the shell prints at each prompt, so
-        // the cd needs a prompt of its own before the helper takes the tab. It repeats on the second line to keep the
-        // guard. The shell stays once claude exits.
-        let dir = sh_quote(cwd);
         let line: Vec<String> = argv.iter().map(|a| sh_quote(a)).collect();
-        let cmd = format!("cd {dir}\ncd {dir} && {}", line.join(" "));
-        osascript(&format!("tell application \"Terminal\"\ndo script {}\nactivate\nend tell", as_string(&cmd)));
-        Ok(())
+        let shell = if LOGIN_SHELL.is_empty() { "\"${SHELL:-/bin/zsh}\"".to_string() } else { sh_quote(&LOGIN_SHELL) };
+        let path = script(cwd, &format!("{}\nexec {shell} -l", line.join(" ")))?;
+        terminal_run(&path)
     }
 
     // The tab is back at its shell prompt; exiting the shell lets Terminal close it.

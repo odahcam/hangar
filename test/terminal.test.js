@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { RESUME, DARWIN, WIN32, makeWorld, addAccount, addSession, appendTurns, addLive, setTabs, calls, resumed, startServer, cleanup, waitFor } = require("./helpers");
+const { RESUME, DARWIN, WIN32, ran, makeWorld, addAccount, addSession, appendTurns, addLive, setTabs, calls, resumed, startServer, cleanup, waitFor } = require("./helpers");
 
 let w, srv;
 beforeEach(() => { w = makeWorld(); });
@@ -44,10 +44,9 @@ test("resuming a closed session opens a new Terminal tab running the resume help
   srv = await startServer(w);
   const r = await srv.api("POST", `/api/resume/${s.id}`);
   assert.deepEqual(r.json, { opened: true });
-  const script = calls(w, "osascript").map((c) => c.script).find((x) => x.includes("do script"));
-  // The cd runs alone first: Terminal only learns the tab's directory at a prompt, and new tabs inherit it from there.
-  // The account goes to the helper, which sets it (see the helper's own test below): the shell only runs it.
-  assert.ok(script.includes(`do script "cd '/work/it'\\\\''s here'\\ncd '/work/it'\\\\''s here' && '${RESUME}' '${s.id}' '--config' '${w.claude}'"`), script);
+  // A script holds the line and Terminal types only its path (ran checks it). The account goes to the helper, which
+  // sets it (see the helper's own test below); the login shell takes the tab, in the session's folder, once it exits.
+  assert.equal(ran(w).run, `#!/bin/sh\nrm -f -- "$0"\ncd '/work/it'\\''s here' || exit 1\n'${RESUME}' '${s.id}' '--config' '${w.claude}'\nexec '/bin/zsh' -l\n`);
 });
 
 test("a session with no message yet resumes in the folder its project name resolves to on disk", { skip: !DARWIN }, async () => {
@@ -57,8 +56,7 @@ test("a session with no message yet resumes in the folder its project name resol
   const s = addSession(w, { cwd, agentName: "Only a name" });
   srv = await startServer(w);
   assert.deepEqual((await srv.api("POST", `/api/resume/${s.id}`)).json, { opened: true });
-  const script = calls(w, "osascript").map((c) => c.script).find((x) => x.includes("do script"));
-  assert.ok(script.includes(`do script "cd '${cwd}'\\n`), script);
+  assert.ok(ran(w).run.includes(`\ncd '${cwd}' || exit 1\n`), ran(w).run);
 });
 
 test("a session with no message whose project name fits no single folder is refused, not opened elsewhere", async () => {
@@ -89,13 +87,14 @@ test("a cwd with a control character or no root is refused, not typed into the t
   assert.deepEqual(calls(w, "wt"), []);
 });
 
-test("under a non-POSIX login shell a cwd its quoting can't hold is refused", { skip: !DARWIN }, async () => {
+// fish reads \' inside single quotes as an escape: the quoting stays in the script, run by /bin/sh, and fish only takes
+// the tab once the helper exits.
+test("under a non-POSIX login shell a cwd with a quote opens, quoted only in the script", { skip: !DARWIN }, async () => {
   const s = addSession(w, { cwd: "/work/it's here", turns: [{ user: "a" }] });
-  const plain = addSession(w, { cwd: "/work/plain", turns: [{ user: "a" }] });
   srv = await startServer(w, { HANGAR_LOGIN_SHELL: "/opt/homebrew/bin/fish" });
-  assert.deepEqual((await srv.api("POST", `/api/resume/${s.id}`)).json, { error: "unsupported_path" });
-  assert.ok(!calls(w, "osascript").some((c) => c.script.includes("do script")));
-  assert.deepEqual((await srv.api("POST", `/api/resume/${plain.id}`)).json, { opened: true });
+  assert.deepEqual((await srv.api("POST", `/api/resume/${s.id}`)).json, { opened: true });
+  const { run } = ran(w);
+  assert.ok(run.startsWith("#!/bin/sh\n") && run.includes(`cd '/work/it'\\''s here' || exit 1\n`) && run.endsWith("exec '/opt/homebrew/bin/fish' -l\n"), run);
 });
 
 test("resuming a live session focuses its tab instead of opening another", { skip: !DARWIN }, async () => {

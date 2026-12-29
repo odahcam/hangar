@@ -1,5 +1,6 @@
 // Test harness: a throwaway ~/.claude ("world"), fake osascript/wt/claude binaries, and a real server process per test.
 const { spawn, execFileSync } = require("node:child_process");
+const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -119,9 +120,17 @@ function calls(w, bin) {
   return fs.readFileSync(w.log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((c) => !bin || c.bin === bin);
 }
 
+// What macOS's Terminal or iTerm2 was asked to run (the fake osascript logs the script's text), the window's AppleScript
+// with it; the path is all that's typed: no quote, nothing a shell would read otherwise.
+function ran(w, app = "Terminal") {
+  const c = calls(w, "osascript").find((c) => c.script.includes(`tell application "${app}"`) && c.run);
+  if (c) assert.match(c.script.match(/(?:do script|command) "([^"]+)"/)[1], /^[A-Za-z0-9/._-]+$/);
+  return c;
+}
+
 // Whether this OS's terminal was asked to run the resume helper for session `id`.
 function resumed(w, id) {
-  return calls(w).some((c) => c.bin === "osascript" ? c.script.includes("do script") && c.script.includes(`hangar-resume' '${id}'`)
+  return calls(w).some((c) => c.bin === "osascript" ? (c.run ?? "").includes(`hangar-resume' '${id}'`)
     : c.bin === "wt" && /hangar-resume(\.exe)?'? /.test(c.args.join(" ")) && c.args.join(" ").includes(id));
 }
 
@@ -148,6 +157,8 @@ async function startServer(w, env = {}, { bin = SERVER, args = [], startTimeout 
       HANGAR_CLASSIFY_START_MS: "3600000",
       // Quoting tests assume a POSIX login shell, whatever the machine running them uses.
       HANGAR_LOGIN_SHELL: "/bin/zsh",
+      // The scripts Terminal and iTerm2 are asked to run (nothing runs them here) stay in the world.
+      TMPDIR: w.root,
       NODE_NO_WARNINGS: "1",
       ...env,
     },
@@ -232,4 +243,4 @@ async function waitFor(fn, { timeout = 10000, every = 100 } = {}) {
   }
 }
 
-module.exports = { stopApp, ROOT, BIN, RESUME, HOUR, DAY, DARWIN, WIN32, resumed, ago, makeWorld, addAccount, addSession, appendTurns, addLive, setTabs, setVerdicts, calls, startServer, cleanup, waitFor };
+module.exports = { stopApp, ROOT, BIN, RESUME, HOUR, DAY, DARWIN, WIN32, resumed, ran, ago, makeWorld, addAccount, addSession, appendTurns, addLive, setTabs, setVerdicts, calls, startServer, cleanup, waitFor };

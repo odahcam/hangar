@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { BIN, RESUME, DARWIN, WIN32, makeWorld, addAccount, addSession, addLive, setTabs, calls, startServer, cleanup, waitFor } = require("./helpers");
+const { BIN, RESUME, DARWIN, WIN32, ran, makeWorld, addAccount, addSession, addLive, setTabs, calls, startServer, cleanup, waitFor } = require("./helpers");
 
 let w, srv;
 beforeEach(() => { w = makeWorld(); });
@@ -39,48 +39,45 @@ test("on macOS the openers are zsh and bash in each terminal app found, the logi
   assert.deepEqual(Object.fromEntries(Object.entries(o.shells).map(([k, v]) => [k, v.name])), { zsh: "zsh", bash: "bash" });
 });
 
-test("on macOS Resume with the default types the helper's line into Terminal's login shell, as before", { skip: !DARWIN }, async () => {
+// Terminal and iTerm2 run a script holding the line; only its path is typed (helpers' ran checks it), so the shell a
+// window opens with, which may not be the one picked (fish in a profile), never reads anything quoted.
+test("on macOS Resume with the default runs the helper in Terminal, then the login shell", { skip: !DARWIN }, async () => {
   const s = addSession(w, { cwd: "/work/api", turns: [{ user: "a" }] });
   srv = await startServer(w);
   assert.deepEqual((await resume(s)).json, { opened: true });
-  const [c] = calls(w, "osascript").filter((c) => c.script.includes("do script"));
-  assert.ok(c.script.includes(`cd '/work/api'\\ncd '/work/api' && '${RESUME}' '${s.id}'`), c.script);
+  assert.equal(ran(w).run, `#!/bin/sh\nrm -f -- "$0"\ncd '/work/api' || exit 1\n'${RESUME}' '${s.id}' '--config' '${w.claude}'\nexec '/bin/zsh' -l\n`);
 });
 
-// A folder with ' \ or ! is refused there (the test below): the shell Terminal opens with may not be the login one.
 test("on macOS another shell in Terminal starts in the session's folder and runs the helper, staying after", { skip: !DARWIN }, async () => {
   const s = addSession(w, { cwd: "/work/my api", turns: [{ user: "a" }] });
   srv = await startServer(w);
   assert.deepEqual((await resume(s, "bash:terminal")).json, { opened: true });
-  const [c] = calls(w, "osascript").filter((c) => c.script.includes("do script"));
-  const line = `cd ${q(s.cwd)}\nexec '/bin/bash' '-lic' ${q(zshLine(s, "/bin/bash"))}`;
-  assert.ok(c.script.includes(JSON.stringify(line).slice(1, -1)), c.script);
+  assert.equal(ran(w).run, `#!/bin/sh\nrm -f -- "$0"\ncd ${q(s.cwd)} || exit 1\nexec '/bin/bash' '-lic' ${q(zshLine(s, "/bin/bash"))}\n`);
 });
 
-test("on macOS iTerm2 gets a window typing the shell's line", { skip: !DARWIN }, async () => {
+test("on macOS iTerm2 gets a window whose command is the script, nothing typed", { skip: !DARWIN }, async () => {
   bundle("iTerm.app");
   const s = addSession(w, { cwd: "/work/api", turns: [{ user: "a" }] });
   srv = await startServer(w);
   assert.deepEqual((await resume(s, "zsh:iterm")).json, { opened: true });
-  const c = calls(w, "osascript").find((c) => c.script.includes('tell application "iTerm"'));
-  assert.ok(c.script.includes("create window with default profile"));
-  assert.ok(c.script.includes(JSON.stringify(`cd '/work/api' && exec '/bin/zsh' '-lic' ${q(zshLine(s))}`).slice(1, -1)), c.script);
+  const c = ran(w, "iTerm");
+  assert.ok(c.script.includes("create window with default profile command") && !c.script.includes("write text"), c.script);
+  assert.equal(c.run, `#!/bin/sh\nrm -f -- "$0"\ncd '/work/api' || exit 1\nexec '/bin/zsh' '-lic' ${q(zshLine(s))}\n`);
 });
 
-// iTerm2 types into its default profile's shell, which may be fish whatever the login shell is: fish reads \' inside
-// single quotes as an escape, so a folder holding it would end the quote and run the rest.
-// Terminal's "Shells open with" can be fish too: the same holds for a shell typed into Terminal that isn't the login one.
-test("on macOS iTerm2, and Terminal with a shell that isn't the login one, refuse a folder with ' \\ or !", { skip: !DARWIN }, async () => {
+// fish reads \' inside single quotes as an escape and csh expands !: a folder with them, quoted and typed into such a
+// shell, would end its quote and run the rest. Held in the script, it opens anywhere.
+test("on macOS a folder with ' \\ or ! opens in Terminal and iTerm2, quoted only in the script", { skip: !DARWIN }, async () => {
   bundle("iTerm.app");
   const sessions = ["/work/it's", "/work/a\\b", "/work/hi!"].map((cwd) => addSession(w, { cwd, turns: [{ user: "a" }] }));
   srv = await startServer(w);
-  for (const opener of ["zsh:iterm", "bash:terminal"]) {
+  for (const [opener, app] of [["zsh:iterm", "iTerm"], ["bash:terminal", "Terminal"], ["zsh:terminal", "Terminal"]]) {
     for (const s of sessions) {
-      const r = await resume(s, opener);
-      assert.deepEqual([r.status, r.json], [409, { error: "unsupported_path" }], `${opener} ${s.cwd}`);
+      fs.writeFileSync(w.log, "");
+      assert.deepEqual((await resume(s, opener)).json, { opened: true }, `${opener} ${s.cwd}`);
+      assert.ok(ran(w, app).run.includes(`cd ${q(s.cwd)} || exit 1\n`), `${opener} ${s.cwd}`);
     }
   }
-  assert.ok(!calls(w, "osascript").some((c) => c.script.includes('tell application "iTerm"') || c.script.includes("do script")), "nothing typed");
 });
 
 test("on macOS Ghostty is opened in the session's folder running the shell", { skip: !DARWIN }, async () => {
@@ -108,14 +105,14 @@ test("under a login shell that isn't POSIX, Terminal and iTerm2 offer only it; t
   assert.equal(o.system, "fish:terminal");
 });
 
-test("on macOS a zsh or bash login shell outside /bin (Homebrew's) is the one Terminal types into, as before", { skip: !DARWIN }, async () => {
+test("on macOS a zsh or bash login shell outside /bin (Homebrew's) is the one Terminal ends in, as before", { skip: !DARWIN }, async () => {
   const s = addSession(w, { cwd: "/work/api", turns: [{ user: "a" }] });
   srv = await startServer(w, { HANGAR_LOGIN_SHELL: "/opt/homebrew/bin/zsh" });
   const o = (await srv.api("GET", "/api/openers")).json;
   assert.deepEqual([o.system, o.openers[0].id], ["zsh:terminal", "zsh:terminal"]);
   assert.deepEqual((await resume(s)).json, { opened: true });
-  const [c] = calls(w, "osascript").filter((c) => c.script.includes("do script"));
-  assert.ok(c.script.includes(`cd '/work/api' && '${RESUME}'`) && !c.script.includes("exec "), c.script);
+  const { run } = ran(w);
+  assert.ok(run.includes(`\n'${RESUME}' '${s.id}'`) && run.endsWith("exec '/opt/homebrew/bin/zsh' -l\n") && !run.includes("-lic"), run);
   assert.deepEqual((await resume(s, "zsh:ghostty")).status, 400, "Ghostty isn't installed in this world");
 });
 
@@ -134,6 +131,9 @@ test("on macOS Terminal or iTerm2 refusing to be driven is said, not reported as
   const r = await resume(s, "zsh:iterm");
   assert.equal(r.status, 500);
   assert.match(r.json.error, /Not authorized/);
+  // The script it would have run doesn't stay behind.
+  const dir = fs.readdirSync(w.root).find((d) => d.startsWith("hangar-"));
+  assert.deepEqual(dir ? fs.readdirSync(path.join(w.root, dir)) : [], []);
 });
 
 // A running session under another terminal app's process: a stand-in for the app (node, run from a path inside its
@@ -194,8 +194,7 @@ test("a session that moved to another folder resumes where its transcript's proj
   fs.writeFileSync(s.file, fs.readFileSync(s.file, "utf8").replaceAll(JSON.stringify(started), JSON.stringify(moved)));
   srv = await startServer(w);
   assert.deepEqual((await resume(s)).json, { opened: true });
-  const [c] = calls(w, "osascript").filter((c) => c.script.includes("do script"));
-  assert.ok(c.script.includes(`cd ${q(started)}\\ncd ${q(started)} && `), c.script);
+  assert.ok(ran(w).run.includes(`cd ${q(started)} || exit 1\n`), ran(w).run);
 });
 
 // --- herdr, wherever it runs
@@ -468,7 +467,7 @@ test("Resume without an opener uses the shell and terminal set in Settings", { s
   srv = await startServer(w);
   await srv.api("PATCH", "/api/openers", { shell: "bash" });
   assert.deepEqual((await resume(s)).json, { opened: true });
-  assert.ok(calls(w, "osascript").some((c) => c.script.includes("exec '/bin/bash'")));
+  assert.ok(ran(w).run.includes("exec '/bin/bash' '-lic'"), ran(w).run);
 });
 
 // --- Windows
