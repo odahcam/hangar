@@ -14,6 +14,7 @@ module.exports = defineConfig({
     // One retry: WebView2 sometimes closes the DevTools connection (cleanly, code 1000) while a delayed core call is
     // pending, with the app still running and silent. That's the test transport, not Hangar; a real app failure
     // fails both attempts, and an app that dies is reported as "exited mid-test".
-    { name: "desktop", timeout: 60000, retries: 1 },
+    // Without the spec of how the app's webview is reached: Chrome stands in for it there, in the web project.
+    { name: "desktop", timeout: 60000, retries: 1, testIgnore: ["webview.spec.js"] },
   ],
 });

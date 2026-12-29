@@ -4,11 +4,12 @@
 //             runs on Windows; WKWebView doesn't, so on macOS the packaged app is covered by test:build instead.
 // Each spec calls `launch(w, env)` once its world is set up, then `app.open(page)` for the page to drive. Stand-ins
 // for the core (`intercept`, `slow`, `fail`) work the same on both, set before or after `open`.
-const { chromium, test } = require("@playwright/test");
+const { test } = require("@playwright/test");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { startServer, stopApp, BIN, ROOT, WIN32, waitFor } = require("../test/helpers");
+const { startServer, stopApp, BIN, ROOT, WIN32 } = require("../test/helpers");
+const { attach, dropPort } = require("./webview");
 
 const APP = process.env.HANGAR_APP || path.join(ROOT, "target/debug", "hangar" + (WIN32 ? ".exe" : ""));
 
@@ -79,6 +80,8 @@ async function launchWeb(w, env) {
 async function launchDesktop(w, env, args = []) {
   test.skip(!WIN32, "only WebView2 (Windows) can be driven over the DevTools protocol; test:build covers the macOS app");
   const profile = path.join(w.root, "webview");
+  // A spec that starts the app again does it on the same profile, at once: the app waits for the last webview to let go.
+  dropPort(profile);
   const log = fs.openSync(path.join(w.root, "app.log"), "a");
   const proc = spawn(APP, args, {
     env: {
@@ -109,25 +112,16 @@ async function launchDesktop(w, env, args = []) {
     exited = true;
     if (!stopping && !quitting) console.error(`app exited (${code}) mid-test:\n` + fs.readFileSync(path.join(w.root, "app.log"), "utf8").slice(-2000));
   });
-  const portFile = path.join(profile, "EBWebView", "DevToolsActivePort");
   let browser, page;
   try {
-    browser = await waitFor(async () => {
-      if (exited) throw new Error(`${APP} exited before its webview came up`);
-      let port;
-      try { port = fs.readFileSync(portFile, "utf8").split("\n")[0].trim(); } catch { return null; }
-      try { return await chromium.connectOverCDP(`http://127.0.0.1:${port}`); } catch { return null; }
-    }, { timeout: 30000, every: 250 });
-    page = await waitFor(() => browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes("tauri.localhost")), { timeout: 15000 });
-    await page.waitForLoadState("load");
+    ({ browser, page } = await attach(profile, (p) => p.url().includes("tauri.localhost"), { alive: () => !exited }));
   } catch (e) {
     // A launch that never comes up still holds the world's files; stop it, and say what it got to.
     stopping = true;
-    await browser?.close().catch(() => {});
     await stopApp(proc);
     fs.closeSync(log);
     const list = (dir) => { try { return fs.readdirSync(dir).join(", ") || "(empty)"; } catch { return "(missing)"; } };
-    throw new Error(`desktop app did not come up: ${e.message}\nprofile: ${list(profile)}\nprofile/EBWebView: ${list(path.dirname(portFile))}\n`
+    throw new Error(`desktop app did not come up: ${e.message}\nprofile: ${list(profile)}\nprofile/EBWebView: ${list(path.join(profile, "EBWebView"))}\n`
       + `app.log:\n${fs.readFileSync(path.join(w.root, "app.log"), "utf8").slice(-2000)}`);
   }
 

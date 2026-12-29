@@ -1,6 +1,6 @@
 // hangar-cli end to end, on macOS and Windows: the real command talking to the real desktop app over a fixture world.
 // Run with `npm run test:cli`.
-const { test, before, after, describe } = require("node:test");
+const { test, before, after, beforeEach, afterEach, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -505,6 +505,34 @@ if (DARWIN) describe("Open at Login, written and taken away", () => {
     assert.ok(items()[0].includes("--hidden") && /target\/debug\/hangar/i.test(items()[0]), items()[0]);
     await a.ok("app", "set", "--open-at-login", "off");
     assert.deepEqual(items(), []);
+  });
+});
+
+// Hangar opened again right after it quit, on Windows, finds its webview's profile still held (core/src/webview.rs).
+describe("with the webview's profile still held", () => {
+  let a;
+  beforeEach(() => { a = makeApp(); });
+  afterEach(() => a.stop());
+
+  test("Hangar comes up, its window shown, once it is let go of", async () => {
+    a.env = { HANGAR_E2E_WEBVIEW_HELD: "2000" };
+    const at = Date.now();
+    await a.launch();
+    assert.ok(Date.now() - at >= 2000);
+    await a.ok("app", "view", "settings");
+    const st = await a.ok("app", "status");
+    assert.deepEqual([st.view, st.visible], ["settings", true]);
+  });
+
+  test("never let go of, it gives up after 10 s instead of waiting forever", async () => {
+    a.env = { HANGAR_E2E_WEBVIEW_HELD: "3600000" };
+    const at = Date.now();
+    // On its own, not by launch(): that waits for an answer.
+    const { code, err } = await a.flag([]);
+    assert.notEqual(code, 0);
+    assert.match(err, /0x800700AA/);
+    const took = Date.now() - at;
+    assert.ok(took >= 10000 && took < 30000, `${took} ms`);
   });
 });
 

@@ -530,52 +530,72 @@ fn main() {
                 build_tray(&handle)?;
             }
 
-            let opener = handle.clone();
-            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
-            // The desktop e2e target runs app instances side by side: each needs its own webview profile
-            // (on Windows, its own WebView2 browser process and DevTools port).
-            if let Some(dir) = std::env::var_os("HANGAR_WEBVIEW_DATA") {
-                builder = builder.data_directory(dir.into());
-                // macOS has no such folder: every instance would share one storage (with the installed app's, for a
-                // packaged build), where only the first one's writes last. In memory, each has its own.
-                #[cfg(target_os = "macos")]
-                {
-                    builder = builder.incognito(true);
-                }
-            }
-            // ...and must not flood the desktop: off screen, unfocused, out of the taskbar. Still "visible", so the
-            // webview isn't throttled the way a hidden window would be.
-            if std::env::var_os("HANGAR_WINDOW_OFFSCREEN").is_some() {
-                builder = builder.position(-32000.0, -32000.0).focused(false).skip_taskbar(true);
-            }
-            // ...and drives the webview over the DevTools protocol (WebView2 only). Extra browser arguments replace
-            // Tauri's own, so they are kept, and --disable-features is merged since a second one would override the first.
-            #[cfg(windows)]
-            if let Ok(args) = std::env::var("HANGAR_WEBVIEW_ARGS") {
-                let mut features = vec!["msWebOOUI", "msPdfOOUI", "msSmartScreenProtection"];
-                let mut rest = vec![];
-                for a in args.split_whitespace() {
-                    match a.strip_prefix("--disable-features=") {
-                        Some(f) => features.extend(f.split(',')),
-                        None => rest.push(a),
+            // Hangar opened again right after it quit waits here for the last one's webview to let go of the profile.
+            #[cfg(debug_assertions)]
+            let started = Instant::now();
+            let mut retried = false;
+            let window = hangar_core::webview::open(|retry| {
+                retried = retry;
+                // The CLI suite's stand-in for a held profile, for this many ms.
+                #[cfg(debug_assertions)]
+                if let Some(ms) = std::env::var("HANGAR_E2E_WEBVIEW_HELD").ok().and_then(|v| v.parse().ok()) {
+                    if started.elapsed() < Duration::from_millis(ms) {
+                        return Err(format!("held by the spec: {}", hangar_core::webview::HELD));
                     }
                 }
-                builder = builder.additional_browser_args(&format!("--disable-features={} {}", features.join(","), rest.join(" ")));
-            }
-            let window = builder
-                .title("Hangar")
-                .visible(!hidden)
-                .inner_size(1100.0, 800.0)
-                .min_inner_size(480.0, 400.0)
-                // Links that leave the app open in the default browser. `tauri dev` serves the page from 127.0.0.1.
-                .on_navigation(move |url| {
-                    let internal = !matches!(url.scheme(), "http" | "https") || matches!(url.host_str(), Some("tauri.localhost" | "localhost" | "127.0.0.1"));
-                    if !internal {
-                        let _ = opener.opener().open_url(url.as_str(), None::<&str>);
+                let opener = handle.clone();
+                let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+                // The desktop e2e target runs app instances side by side: each needs its own webview profile
+                // (on Windows, its own WebView2 browser process and DevTools port).
+                if let Some(dir) = std::env::var_os("HANGAR_WEBVIEW_DATA") {
+                    builder = builder.data_directory(dir.into());
+                    // macOS has no such folder: every instance would share one storage (with the installed app's, for
+                    // a packaged build), where only the first one's writes last. In memory, each has its own.
+                    #[cfg(target_os = "macos")]
+                    {
+                        builder = builder.incognito(true);
                     }
-                    internal
-                })
-                .build()?;
+                }
+                // ...and must not flood the desktop: off screen, unfocused, out of the taskbar. Still "visible", so the
+                // webview isn't throttled the way a hidden window would be.
+                if std::env::var_os("HANGAR_WINDOW_OFFSCREEN").is_some() {
+                    builder = builder.position(-32000.0, -32000.0).focused(false).skip_taskbar(true);
+                }
+                // ...and drives the webview over the DevTools protocol (WebView2 only). Extra browser arguments replace
+                // Tauri's own, so they are kept, and --disable-features is merged since a second one would override the
+                // first.
+                #[cfg(windows)]
+                if let Ok(args) = std::env::var("HANGAR_WEBVIEW_ARGS") {
+                    let mut features = vec!["msWebOOUI", "msPdfOOUI", "msSmartScreenProtection"];
+                    let mut rest = vec![];
+                    for a in args.split_whitespace() {
+                        match a.strip_prefix("--disable-features=") {
+                            Some(f) => features.extend(f.split(',')),
+                            None => rest.push(a),
+                        }
+                    }
+                    builder = builder.additional_browser_args(&format!("--disable-features={} {}", features.join(","), rest.join(" ")));
+                }
+                builder
+                    .title("Hangar")
+                    // A retry's window shows once it has its webview, not on every try.
+                    .visible(!hidden && !retry)
+                    .inner_size(1100.0, 800.0)
+                    .min_inner_size(480.0, 400.0)
+                    // Links that leave the app open in the default browser. `tauri dev` serves the page from 127.0.0.1.
+                    .on_navigation(move |url| {
+                        let internal = !matches!(url.scheme(), "http" | "https") || matches!(url.host_str(), Some("tauri.localhost" | "localhost" | "127.0.0.1"));
+                        if !internal {
+                            let _ = opener.opener().open_url(url.as_str(), None::<&str>);
+                        }
+                        internal
+                    })
+                    .build()
+                    .map_err(|e| e.to_string())
+            })?;
+            if retried && !hidden {
+                let _ = window.show();
+            }
             if minimized {
                 let _ = window.minimize();
             }
